@@ -63,7 +63,7 @@ docker compose up --build
 | :--- | :--- | :--- |
 | `GEMINI_API_KEY`, `GROQ_API_KEY` | пусто | ключи; достаточно одного, без них офлайн-режим |
 | `AI_PROVIDERS` | `gemini,groq` | порядок провайдеров |
-| `MODEL_INTERPRETER`, `MODEL_NARRATOR` | gemini-3.5-flash-lite` | модели Gemini; при 404 впишите актуальное имя из текста ошибки Google |
+| `MODEL_INTERPRETER`, `MODEL_NARRATOR` | `gemini-3.5-flash-lite` | модели Gemini; при 404 впишите актуальное имя из текста ошибки Google |
 | `MODEL_GROQ_INTERPRETER`, `MODEL_GROQ_NARRATOR` | `qwen/qwen3.8-27b` | модели Groq |
 | `AI_ATTEMPT_TIMEOUT_S` | `4` | одна попытка первого провайдера |
 | `AI_INTERPRET_DEADLINE_S`, `AI_NARRATE_DEADLINE_S` | `12`, `15` | после этого срока игра берёт офлайн-режим |
