@@ -8,7 +8,7 @@ def test_stories_catalog_marks_only_real_scenarios_playable(client):
     stories = client.get("/api/stories").json()
     assert len(stories) == 5
     assert [s["id"] for s in stories if s["playable"]] == ["ship_without_crew"]
-    assert all(s["allowed"] == [2, 10] for s in stories)
+    assert all(s["allowed"] == [2, 6] for s in stories)
 
 
 def test_heroes_catalog_has_eleven_without_secrets(client):
@@ -25,7 +25,8 @@ def test_heroes_catalog_has_eleven_without_secrets(client):
 @pytest.mark.parametrize("body,code", [
     ({"name": "ab", "story_id": "ship_without_crew", "player_count": 4}, 422),
     ({"name": "Нормальная сага", "story_id": "ship_without_crew", "player_count": 1}, 422),
-    ({"name": "Нормальная сага", "story_id": "ship_without_crew", "player_count": 11}, 422),
+    ({"name": "Нормальная сага", "story_id": "ship_without_crew", "player_count": 7}, 422),            # игроков не больше шести
+    ({"name": "Нормальная сага", "story_id": "ship_without_crew", "player_count": 0}, 422),
     ({"name": "Нормальная сага", "story_id": "nope", "player_count": 4}, 400),
     ({"name": "Нормальная сага", "story_id": "long_night", "player_count": 4}, 400),   # сценария ещё нет
 ])
@@ -103,9 +104,8 @@ def test_start_initializes_real_world_from_scenario(client):
     g = Game(client)
     g.start()
     st = g.hand_state("astrid")
-    assert st["hero"]["cells_used"] == 0 and st["hero"]["wounds"] == []        # на старте все здоровы
+    assert st["hero"]["hp"] == 100 and st["hero"]["wounds"] == [] and st["hero"]["bleeding"] == 0   # на старте все здоровы
     assert st["hero"]["inventory"] == ["топор", "факел"]
-    assert st["hero"]["endurance"] == 5
     assert st["view"]["zone_id"] == "pier"
     assert {t["id"] for t in st["tasks"]} == {"check_hold", "hold_ship", "scout_shore"}
     assert all(t["level"] == 1 for t in st["tasks"])
@@ -113,3 +113,10 @@ def test_start_initializes_real_world_from_scenario(client):
     table = g.table_state()
     assert [p["hero_id"] for p in table["players"]] == ["astrid", "eirik"]
     assert table["tiles"][0]["name"] == "Корабль" and sorted(table["tiles"][0]["hero_ids"]) == ["astrid", "eirik"]
+
+
+@pytest.mark.parametrize("n", [2, 6])
+def test_create_session_accepts_the_edges_of_two_to_six_players(client, n):
+    r = client.post("/api/sessions", json={"name": "Граничная сага", "story_id": "ship_without_crew", "player_count": n})
+    assert r.status_code in (200, 201) and r.json()["player_count"] == n
+

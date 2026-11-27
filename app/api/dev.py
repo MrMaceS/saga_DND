@@ -1,4 +1,6 @@
 """Отладочные эндпоинты. Работают только при DEV=1."""
+import time
+
 from fastapi import APIRouter
 from pydantic import BaseModel
 
@@ -23,8 +25,11 @@ class DiceBody(BaseModel):
 @router.get("/ai-stats")
 async def ai_stats():
     _require_dev()
-    return {**metrics.to_dict(), "ai_enabled": settings.ai_enabled, "models": {
-        "interpreter": settings.model_interpreter, "narrator": settings.model_narrator}}
+    client = get_ai_client()
+    return {**metrics.to_dict(), "providers_configured": settings.provider_order,
+            "providers": client.status() if hasattr(client, "status") else [],
+            "models": {"gemini": {"interpreter": settings.model_interpreter, "narrator": settings.model_narrator},
+                       "groq": {"interpreter": settings.model_groq_interpreter, "narrator": settings.model_groq_narrator}}}
 
 
 @router.post("/dice")
@@ -36,17 +41,19 @@ async def set_dice(body: DiceBody):
 
 @router.get("/ai-ping")
 async def ai_ping():
-    """Проверка связи с Gemini: один короткий запрос, время ответа."""
+    """Проверка связи с каждым ИИ-провайдером по отдельности: один короткий запрос, время ответа."""
     _require_dev()
     client = get_ai_client()
-    if client is None:
-        return {"ok": False, "reason": "GEMINI_API_KEY не задан, работает офлайн-режим"}
-    import time
-    start = time.monotonic()
-    try:
-        out = await client.generate(model=settings.model_interpreter, system_prompt="Ответь JSON {\"ok\": true}",
-                                    user_prompt="ping", temperature=0.0,
-                                    response_schema={"type": "object", "properties": {"ok": {"type": "boolean"}}})
-        return {"ok": True, "model": settings.model_interpreter, "ms": round((time.monotonic() - start) * 1000), "reply": out}
-    except Exception as e:
-        return {"ok": False, "model": settings.model_interpreter, "error": str(e)[:300]}
+    if client is None or not hasattr(client, "providers"):
+        return {"ok": False, "reason": "Ключи GEMINI_API_KEY и GROQ_API_KEY не заданы: работает офлайн-режим"}
+    results = []
+    for p in client.providers:
+        start = time.monotonic()
+        try:
+            out = await p.client.generate(p.models["interpreter"], 'Ответь JSON {"ok": true}', "ping", 0.0,
+                                          {"type": "object", "properties": {"ok": {"type": "boolean"}}})
+            results.append({"provider": p.name, "ok": True, "model": p.models["interpreter"],
+                            "ms": round((time.monotonic() - start) * 1000), "reply": out})
+        except Exception as e:
+            results.append({"provider": p.name, "ok": False, "model": p.models["interpreter"], "error": str(e)[:300]})
+    return {"ok": any(r["ok"] for r in results), "providers": results}

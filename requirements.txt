@@ -8,4 +8,5 @@ sqlalchemy[asyncio]>=2.0
 pyyaml>=6
 
 # ИИ
+httpx>=0.27
 google-genai>=1.0

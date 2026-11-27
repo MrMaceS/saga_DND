@@ -19,6 +19,11 @@ async def row(db: AsyncSession, sql: str, **params: Any) -> dict[str, Any] | Non
     return found[0] if found else None
 
 
+def found_attacks(hs: dict[str, Any]) -> list[int]:
+    """Атаки найденного оружия от ИИ, которое лежит у героя в рюкзаке."""
+    return [int(i["attack"]) for i in hs.get("ai_items", {}).values() if i["kind"] == "weapon" and i["attack"]]
+
+
 async def hero_row(db: AsyncSession, sid: str, hero_id: str) -> dict[str, Any] | None:
     r = await row(db, "SELECT * FROM hero_state WHERE session_id = :s AND hero_id = :h", s=sid, h=hero_id)
     if not r:
@@ -27,6 +32,9 @@ async def hero_row(db: AsyncSession, sid: str, hero_id: str) -> dict[str, Any] |
     r["abilities"] = json.loads(r["abilities_json"])
     r["inventory"] = json.loads(r["inventory_json"])
     r["secrets"] = json.loads(r["secrets_json"])
+    r["wounds"] = wound_objects(await wounds(db, sid, hero_id))
+    items = await rows(db, "SELECT * FROM ai_item WHERE session_id = :s AND hero_id = :h AND used = 0", s=sid, h=hero_id)
+    r["ai_items"] = {i["name"].lower(): i for i in items if i["name"] in r["inventory"]}      # метаданные предметов от ИИ
     return r
 
 
@@ -40,7 +48,8 @@ async def wounds(db: AsyncSession, sid: str, hero_id: str) -> list[dict[str, Any
 
 
 def wound_objects(wound_rows: list[dict[str, Any]]) -> list[rules.Wound]:
-    return [rules.Wound(rules.Severity(w["severity"]), rules.BodyPart(w["body_part"])) for w in wound_rows]
+    return [rules.Wound(rules.Severity(w["severity"]), rules.BodyPart(w["body_part"]), bool(w.get("bleeding")))
+            for w in wound_rows]
 
 
 async def visited_zones_global(db: AsyncSession, sid: str) -> set[str]:
@@ -86,3 +95,28 @@ def scenario_of(session: dict[str, Any]) -> dict[str, Any]:
 
 def settings_of(session: dict[str, Any]) -> dict[str, Any]:
     return json.loads(session["settings_json"])
+
+
+# ------------------------------------------------------------ враги и пленные (таблица npc)
+async def npc_rows(db: AsyncSession, sid: str) -> list[dict[str, Any]]:
+    out = []
+    for r in await rows(db, "SELECT id, name, attitude, state_json FROM npc WHERE session_id = :s ORDER BY rowid", s=sid):
+        r["state"] = json.loads(r["state_json"] or "{}")
+        out.append(r)
+    return out
+
+
+async def npc_row(db: AsyncSession, sid: str, npc_id: str) -> dict[str, Any] | None:
+    r = await row(db, "SELECT id, name, attitude, state_json FROM npc WHERE session_id = :s AND id = :i", s=sid, i=npc_id)
+    if r:
+        r["state"] = json.loads(r["state_json"] or "{}")
+    return r
+
+
+async def save_npc_state(db: AsyncSession, sid: str, npc_id: str, state: dict[str, Any], attitude: str | None = None) -> None:
+    if attitude:
+        await db.execute(text("UPDATE npc SET state_json = :j, attitude = :a WHERE session_id = :s AND id = :i"),
+                         {"j": json.dumps(state, ensure_ascii=False), "a": attitude, "s": sid, "i": npc_id})
+    else:
+        await db.execute(text("UPDATE npc SET state_json = :j WHERE session_id = :s AND id = :i"),
+                         {"j": json.dumps(state, ensure_ascii=False), "s": sid, "i": npc_id})

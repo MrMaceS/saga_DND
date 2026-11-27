@@ -47,7 +47,7 @@ def test_whisper_and_shout_are_side_actions():
 def test_joint_action_keeps_main_action_and_side_shout():
     r = run("Беру факел и зову Эйрика осмотреть палубу")
     assert r["action_type"] == "investigate" and r["needs_consent_from"] == ["eirik"]
-    assert r["side_action"]["type"] == "shout" and "prepared" in r["difficulty_tags"]
+    assert r["side_action"]["type"] == "shout" and r["advantage"] and not r["disadvantage"]
 
 
 @pytest.mark.parametrize("text", ["Бью стража топором", "Атакую", "Стреляю из лука"])
@@ -65,9 +65,11 @@ def test_unknown_zone_is_not_recognized():
     assert run("Иду в каюту")["needs_clarification"]
 
 
-def test_careful_and_hurried_tags():
-    assert "careful" in run("Тихо осматриваю палубу")["difficulty_tags"]
-    assert "rushed" in run("Быстро осматриваю палубу")["difficulty_tags"]
+def test_careful_gives_advantage_and_hurry_gives_disadvantage():
+    careful, hurried = run("Тихо осматриваю палубу"), run("Быстро осматриваю палубу")
+    assert careful["advantage"] and not careful["disadvantage"]
+    assert hurried["disadvantage"] and not hurried["advantage"]
+    assert "difficulty_tags" not in careful and "base" not in careful        # числовой сложности больше нет
 
 
 def test_wait():

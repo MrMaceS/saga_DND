@@ -1,0 +1,7 @@
+{
+  "name": "saga-dom-tests",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node lobby_and_no_hero.mjs && node play_hints_and_roll.mjs" },
+  "devDependencies": { "esbuild": "^0.25.0", "jsdom": "^26.0.0" }
+}

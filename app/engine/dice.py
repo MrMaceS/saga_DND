@@ -4,12 +4,18 @@ from engine import rules
 
 
 @dataclass(frozen=True)
-class DiceRoll:
-    """Результат одного броска."""
-    natural: int          # 1..20 для d20, 1..6 для d6
+class ScaleRoll:
+    """Бросок по шкале: один d20 или два (преимущество, помеха). Всё считает сервер."""
+    dice: tuple[int, ...]      # первым идёт кубик игрока, вторым (если есть) кубик сервера
+    natural: int               # засчитанный кубик
     modifier: int
-    dc: int
+    total: int
+    mode: str | None           # "advantage" | "disadvantage" | None
     outcome: rules.Outcome
+
+    @property
+    def share(self) -> float:
+        return rules.share_of(self.outcome)
 
 
 class DiceRoller:
@@ -36,22 +42,40 @@ class DiceRoller:
             return value
         return self._rng.randint(1, sides)
 
-    def roll_d20(self, modifier: int, dc: int) -> DiceRoll:
-        natural = self._next_value(20)
-        outcome = rules.roll_outcome(natural, modifier, dc)
-        return DiceRoll(natural=natural, modifier=modifier, dc=dc, outcome=outcome)
+    def roll_scale(self, modifier: int = 0, mode: str | None = None) -> ScaleRoll:
+        """d20 + модификатор по шкале. С преимуществом или помехой второй кубик бросает сервер."""
+        dice = [self._next_value(20)]
+        if mode in (rules.ADVANTAGE, rules.DISADVANTAGE):
+            dice.append(self._next_value(20))
+        natural = rules.pick_die(dice, mode)
+        total = natural + modifier
+        return ScaleRoll(dice=tuple(dice), natural=natural, modifier=modifier, total=total, mode=mode,
+                         outcome=rules.score_outcome(natural, total))
 
     def roll_d6(self) -> int:
         return self._next_value(6)
 
-    def roll_check(
-        self,
-        stat: int,
-        wound_mod: int,
-        base: str,
-        tags: list[str],
-    ) -> DiceRoll:
-        """Полная проверка: d20 + stat + wound_mod против сложности."""
-        dc = rules.compute_difficulty(base, tags)
-        total_mod = stat + wound_mod
-        return self.roll_d20(total_mod, dc)
+
+class PrerolledRoller:
+    """Бросатель для разрешения хода: первая проверка использует кубики, которые игрок бросил кнопкой, остальное
+    (раны, второй кубик, если режим изменился) бросает обычный бросатель сервера."""
+
+    def __init__(self, base: DiceRoller, dice: list[int]):
+        self._base = base
+        self._dice = list(dice)
+
+    def roll_scale(self, modifier: int = 0, mode: str | None = None) -> ScaleRoll:
+        if not self._dice:
+            return self._base.roll_scale(modifier, mode)
+        need = 2 if mode in (rules.ADVANTAGE, rules.DISADVANTAGE) else 1
+        dice = self._dice[:need]
+        self._dice = []                                       # предбросок тратится на одну проверку
+        while len(dice) < need:
+            dice.append(self._base.roll_scale(0).dice[0])
+        natural = rules.pick_die(dice, mode)
+        total = natural + modifier
+        return ScaleRoll(dice=tuple(dice), natural=natural, modifier=modifier, total=total, mode=mode,
+                         outcome=rules.score_outcome(natural, total))
+
+    def roll_d6(self) -> int:
+        return self._base.roll_d6()

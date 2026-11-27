@@ -69,6 +69,17 @@ async def _evaluate_setting(db: AsyncSession, session: dict[str, Any]) -> None:
         await db.commit()
 
 
+async def on_player_left(db: AsyncSession, session: dict[str, Any], hero_id: str | None) -> None:
+    """После ухода игрока его голоса снимаются, а голосования пересчитываются: «все» теперь меньше."""
+    if hero_id:
+        for v in await world.rows(db, "SELECT * FROM setting_vote WHERE session_id = :s AND status = 'open'", s=session["id"]):
+            votes = json.loads(v["votes_json"])
+            if votes.pop(hero_id, None) is not None:
+                await db.execute(text("UPDATE setting_vote SET votes_json = :j WHERE id = :i"), {"j": json.dumps(votes), "i": v["id"]})
+        await db.commit()
+    await _evaluate_setting(db, session)
+
+
 async def set_volunteer(db: AsyncSession, session: dict[str, Any], player: dict[str, Any], on: bool) -> None:
     if world.settings_of(session).get("reader_mode") != "volunteers":
         raise SagaError("invalid_state", "Режим «Добровольцы» не выбран")

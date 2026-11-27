@@ -7,7 +7,7 @@ export function avatarSvg(token, x, y) {
   g.append(s('circle', { r: 17, fill: `hsl(${hh} 35% 24%)`, style: token.wounded ? 'stroke:#e0545c' : '' }));
   g.append(s('text', { y: 5, 'font-size': 15, 'font-family': 'Georgia,serif' }, (token.name || token.hero_id)[0].toUpperCase()));
   g.append(s('title', {}, token.name || token.hero_id));
-  const img = s('image', { href: `/assets/heroes/${token.hero_id}.webp`, x: -17, y: -17, width: 34, height: 34, 'clip-path': 'circle(17px at 17px 17px)' });
+  const img = s('image', { href: `/assets/heroes/small/${token.hero_id}.webp`, x: -17, y: -17, width: 34, height: 34, 'clip-path': 'circle(17px at 17px 17px)' });
   img.addEventListener('error', () => img.remove());
   g.append(img);
   return g;

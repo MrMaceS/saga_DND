@@ -13,7 +13,7 @@ MANUAL_SLOTS = 3
 
 
 def _label(session: dict[str, Any], kind: str) -> str:
-    prefix = {"auto": "Автосохранение", "manual": "Ручное", "evening": "Конец вечера", "crash": "Аварийное"}[kind]
+    prefix = {"auto": "Автосохранение", "manual": "Ручное", "evening": "Начало сцены", "crash": "Аварийное"}[kind]
     return f"{prefix}: раунд {session['round_no']}"
 
 
@@ -34,6 +34,25 @@ async def autosave(db: AsyncSession, session_id: str) -> int:
     slot_id = await _insert(db, session_id, "auto", None)
     await db.commit()
     return slot_id
+
+
+async def scene_start_save(db: AsyncSession, session_id: str) -> int:
+    """Снимок начала сцены (kind «evening»): к нему возвращает «Начать сцену заново», если все герои погибли."""
+    await db.execute(text("DELETE FROM save_slot WHERE session_id = :s AND kind = 'evening'"), {"s": session_id})
+    slot_id = await _insert(db, session_id, "evening", None)
+    await db.commit()
+    return slot_id
+
+
+async def restart_scene(db: AsyncSession, session_id: str) -> int:
+    """Сцена проиграна: загружает последнее ручное сохранение или, если его нет, начало сцены. Автосохранение не берём:
+    оно записано уже после гибели героев."""
+    slot = await world.row(db, "SELECT id FROM save_slot WHERE session_id = :s AND kind IN ('manual', 'evening', 'crash') "
+                               "ORDER BY id DESC LIMIT 1", s=session_id)
+    if not slot:
+        raise SagaError("not_found", "Нет сохранения, к которому можно вернуться")
+    await load_slot(db, session_id, slot["id"])
+    return slot["id"]
 
 
 async def manual_save(db: AsyncSession, session_id: str, slot_no: int | None = None) -> int:

@@ -28,6 +28,32 @@ CREATE TABLE IF NOT EXISTS game_session (
 );
 
 -- ---------- Игроки и герои (хост = обычный игрок) ----------
+-- ---------- Фаза защиты: кто кого атаковал в этом ходу и кто ещё не защитился ----------
+-- ---------- Предметы, выданные ИИ (проверены сервером; числа и тип ставит сервер) ----------
+CREATE TABLE IF NOT EXISTS ai_item (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL REFERENCES game_session(id),
+  hero_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  attack INTEGER,
+  heal_hp INTEGER,
+  side_effect TEXT,
+  armor TEXT,
+  note TEXT,
+  round_no INTEGER NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS turn_defense (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL REFERENCES game_session(id),
+  round_no INTEGER NOT NULL,
+  enemy_id TEXT NOT NULL,
+  hero_id TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','done'))
+);
+
 CREATE TABLE IF NOT EXISTS player_binding (
   session_id TEXT NOT NULL REFERENCES game_session(id),
   hero_id TEXT REFERENCES hero_template(id),
@@ -49,10 +75,10 @@ CREATE TABLE IF NOT EXISTS hero_state (
   hero_id TEXT NOT NULL,
   stats_json TEXT NOT NULL,       -- с учётом роста
   endurance INTEGER NOT NULL,     -- число ячеек
-  fate INTEGER NOT NULL DEFAULT 1,
+  hp INTEGER NOT NULL DEFAULT 100,    -- 100 у героя (раздел 7); вместо «судьбы»
   location_id TEXT,
   zone_id TEXT,
-  abilities_json TEXT NOT NULL,   -- {minor_ready: true, growth: [...]}
+  abilities_json TEXT NOT NULL,   -- {used: [..], self: {..}, grants: [..], penalty?}
   inventory_json TEXT NOT NULL,   -- слоты, предметы
   secrets_json TEXT NOT NULL,     -- {story: sealed|known, personal: sealed|known}
   goal_progress INTEGER NOT NULL DEFAULT 0,
@@ -69,7 +95,8 @@ CREATE TABLE IF NOT EXISTS injury (
   side TEXT CHECK (side IN ('left','right')),
   severity TEXT NOT NULL CHECK (severity IN ('light','medium','heavy')),
   cells INTEGER NOT NULL,         -- 1 или 2
-  bleeding_clock INTEGER,         -- для тяжёлого ранения торса
+  bleeding INTEGER NOT NULL DEFAULT 0,   -- тяжёлая рана кровоточит: -5 хп за действие, пока не перевязана
+  bleeding_clock INTEGER,         -- устарело, не используется
   round_no INTEGER NOT NULL
 );
 
@@ -176,7 +203,10 @@ CREATE TABLE IF NOT EXISTS dice_roll (
   hero_id TEXT NOT NULL,
   kind TEXT NOT NULL,             -- check | defense | heal | shout | ally
   stat TEXT, natural INTEGER NOT NULL, modifier INTEGER NOT NULL,
-  difficulty INTEGER NOT NULL, outcome TEXT NOT NULL
+  difficulty INTEGER NOT NULL,    -- 0 у проверок по шкале (сложность выражена только режимом кубика)
+  outcome TEXT NOT NULL,
+  natural2 INTEGER,               -- второй кубик (преимущество или помеха)
+  mode TEXT                       -- advantage | disadvantage | NULL
 );
 
 CREATE TABLE IF NOT EXISTS story_event (        -- журнал событий (Event Log)

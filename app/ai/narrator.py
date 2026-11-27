@@ -3,11 +3,12 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from app.ai.client import AIClient, AIClientError
+from app.ai.client import AIClient, AIClientError, current_role
 from app.ai.schemas import NarratorResponse
 from app.ai.fallback import narrator_fallback
 
 logger = logging.getLogger(__name__)
+NARRATOR_MAX_TOKENS = 200   # 1–3 коротких предложения; запас под русский JSON и поле private
 BANNED_WORDS = ("движок", "бросок", "кубик", "сложность", "характеристик")
 
 _NARRATOR_PROMPT = (
@@ -47,15 +48,16 @@ async def narrate(
     Вызывает диктора для описания результата.
     Возвращает NarratorResponse или fallback.
     """
-    user_prompt = json.dumps(engine_result, ensure_ascii=False, indent=2)
+    user_prompt = json.dumps(engine_result, ensure_ascii=False, separators=(",", ":"))
     schema = NarratorResponse.model_json_schema()
 
     feedback = ""
+    current_role.set("narrator")
     for attempt in range(1, 4):
         try:
             result = await client.generate(model=model, system_prompt=_NARRATOR_PROMPT,
                                            user_prompt=user_prompt + feedback, temperature=0.9,
-                                           response_schema=schema)
+                                           response_schema=schema, max_tokens=NARRATOR_MAX_TOKENS)
             validated = NarratorResponse(**result).model_dump()
             banned = [w for w in BANNED_WORDS if w in validated["public"].lower()]
             if not banned:

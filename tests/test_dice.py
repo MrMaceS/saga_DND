@@ -1,57 +1,54 @@
-"""Тесты DiceRoller."""
+"""Тесты DiceRoller: один d20 или два (преимущество и помеха), шкала результата."""
 import random
+
 import pytest
+
 from app.engine.dice import DiceRoller
 from engine.rules import Outcome
 
 
-def test_d20_uses_preset():
+def test_scale_roll_single_die_uses_preset():
     roller = DiceRoller(preset=[10, 1, 20])
-    r1 = roller.roll_d20(modifier=0, dc=10)
-    assert r1.natural == 10
-    r2 = roller.roll_d20(modifier=0, dc=10)
-    assert r2.natural == 1 and r2.outcome == Outcome.CRITICAL_FAIL
-    r3 = roller.roll_d20(modifier=0, dc=10)
-    assert r3.natural == 20 and r3.outcome == Outcome.GREAT_SUCCESS
+    r1 = roller.roll_scale(modifier=2)
+    assert (r1.dice, r1.natural, r1.total, r1.mode, r1.outcome) == ((10,), 10, 12, None, Outcome.THREE_QUARTERS)
+    r2 = roller.roll_scale(modifier=9)
+    assert r2.natural == 1 and r2.outcome == Outcome.CRITICAL_FAIL and r2.share == 0.0
+    r3 = roller.roll_scale(modifier=-5)
+    assert r3.natural == 20 and r3.outcome == Outcome.FULL and r3.share == 1.0
 
 
-def test_d20_outcome_matches_rules():
-    roller = DiceRoller(preset=[15])
-    r = roller.roll_d20(modifier=3, dc=12)  # 15+3=18 vs 12 -> diff=6 -> SUCCESS
-    assert r.outcome == Outcome.SUCCESS
+def test_advantage_takes_the_better_of_two_dice_and_server_rolls_the_second():
+    r = DiceRoller(preset=[4, 15]).roll_scale(2, "advantage")
+    assert r.dice == (4, 15) and r.natural == 15 and r.total == 17 and r.outcome == Outcome.FULL
+
+
+def test_disadvantage_takes_the_worse_and_natural_one_on_either_die_fails():
+    r = DiceRoller(preset=[15, 4]).roll_scale(2, "disadvantage")
+    assert r.natural == 4 and r.total == 6 and r.outcome == Outcome.QUARTER
+    low = DiceRoller(preset=[18, 1]).roll_scale(5, "disadvantage")
+    assert low.natural == 1 and low.outcome == Outcome.CRITICAL_FAIL
+    assert DiceRoller(preset=[1, 18]).roll_scale(5, "advantage").outcome == Outcome.FULL   # лучший кубик решает
+
+
+def test_no_mode_rolls_exactly_one_die():
+    roller = DiceRoller(preset=[9])
+    assert roller.roll_scale(0).dice == (9,)
+    with pytest.raises(RuntimeError, match="исчерпан"):
+        roller.roll_scale(0)
 
 
 def test_d6_uses_preset():
-    roller = DiceRoller(preset=[4])
-    assert roller.roll_d6() == 4
-
-
-def test_preset_exhausted_raises():
-    roller = DiceRoller(preset=[1])
-    roller.roll_d20(0, 10)
-    with pytest.raises(RuntimeError, match="исчерпан"):
-        roller.roll_d20(0, 10)
+    assert DiceRoller(preset=[4]).roll_d6() == 4
 
 
 def test_preset_out_of_range_raises():
     with pytest.raises(ValueError):
-        DiceRoller(preset=[0]).roll_d20(0, 10)
+        DiceRoller(preset=[0]).roll_scale(0)
     with pytest.raises(ValueError):
-        DiceRoller(preset=[21]).roll_d20(0, 10)
+        DiceRoller(preset=[21]).roll_scale(0)
 
 
 def test_rng_is_reproducible_with_seed():
-    rng1 = random.Random(42)
-    rng2 = random.Random(42)
-    r1 = DiceRoller(rng=rng1).roll_d20(0, 10)
-    r2 = DiceRoller(rng=rng2).roll_d20(0, 10)
-    assert r1.natural == r2.natural
-
-
-def test_roll_check_combines_stat_and_wound():
-    roller = DiceRoller(preset=[14])
-    r = roller.roll_check(stat=3, wound_mod=-2, base="normal", tags=["dark"])
-    # dc = 11 + 1 = 12, modifier = 3 + (-2) = 1, total = 14+1=15 vs 12 -> SUCCESS
-    assert r.dc == 12
-    assert r.modifier == 1
-    assert r.outcome == Outcome.SUCCESS
+    a = DiceRoller(rng=random.Random(42)).roll_scale(0, "advantage")
+    b = DiceRoller(rng=random.Random(42)).roll_scale(0, "advantage")
+    assert a.dice == b.dice

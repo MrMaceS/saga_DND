@@ -3,7 +3,9 @@ import json
 
 import pytest
 
-from helpers import Game, collect_until, until, until_state
+from app.ai import service
+from app.ai.client import MockAIClient
+from helpers import Game, narration, roll_it, until, until_state, wait_for
 
 SECRETS = ("Тьёдвар", "Утопленник", "Сигурд", "оковы Эйрика")
 
@@ -20,10 +22,7 @@ def test_no_secrets_in_any_message_during_a_round(game):
     a, e, t = game.connect("astrid"), game.connect("eirik"), game.connect_table()
     game.dice(15)
     card = game.say("astrid", "Осматриваю палубу")
-    game.send("astrid", "action.confirm", action_id=card["action_id"])
-    game.send("astrid", "turn.end"); game.send("eirik", "turn.end")
-    seen = {"astrid": collect_until(a, "round.started"), "eirik": collect_until(e, "round.started"),
-            "table": collect_until(t, "round.started")}
+    seen = {"astrid": roll_it(game, "astrid", card), "eirik": narration(e), "table": narration(t)}
     for who, msgs in seen.items():
         blob = json.dumps(msgs, ensure_ascii=False)
         for secret in SECRETS:
@@ -34,10 +33,9 @@ def test_private_findings_never_reach_other_heroes_or_the_table(game):
     a, e, t = game.connect("astrid"), game.connect("eirik"), game.connect_table()
     game.dice(18)
     card = game.say("astrid", "Осматриваю палубу в поисках ценного")
-    game.send("astrid", "action.confirm", action_id=card["action_id"])
-    game.send("astrid", "turn.end"); game.send("eirik", "turn.end")
-    eirik_msgs = collect_until(e, "round.started")
-    table_msgs = collect_until(t, "round.started")
+    roll_it(game, "astrid", card)
+    eirik_msgs = narration(e)
+    table_msgs = narration(t)
     for msgs in (eirik_msgs, table_msgs):
         blob = json.dumps(msgs, ensure_ascii=False)
         assert "Не открывайте трюм" not in blob and "мешочек" not in blob
@@ -63,9 +61,10 @@ def test_token_gives_only_own_hero_state(game):
 
 def test_hero_id_in_messages_cannot_be_spoofed(game):
     a = game.connect("astrid")
-    game.send("astrid", "turn.end", hero_id="eirik")      # лишнее поле игнорируется: герой берётся из токена
-    until_state(a, lambda s: s["me"]["turn_status"] == "turn_ended")
-    assert game.hand_state("eirik")["me"]["turn_status"] == "idle"
+    game.send("astrid", "action.submit_text", raw_text="Осматриваю палубу", hero_id="eirik")   # герой берётся из токена
+    until(a, "action.recognized")
+    assert game.hand_state("astrid")["pending_action"] is not None
+    assert game.hand_state("eirik")["pending_action"] is None and game.hand_state("eirik")["me"]["turn_status"] == "idle"
 
 
 def test_heard_by_lists_only_heroes_in_the_same_zone(game):
@@ -85,3 +84,74 @@ def test_hint_chips_are_built_from_known_things_only(game):
             assert forbidden.lower() not in phrase.lower()
     blob = json.dumps(st["map"], ensure_ascii=False)
     assert "cabin" not in blob and "mast" not in blob
+
+
+# ----------------------------------------------------------------------- общие запросы к ИИ (шаг 6)
+DECK = {"hero_id": "astrid", "action_type": "investigate", "target_zone": "deck", "requires_move_to": "deck",
+        "intent": "Осмотреть палубу", "required_stat": "wits"}
+COOK = {"hero_id": "eirik", "action_type": "free_improvisation", "intent": "Готовить", "required_stat": "wits"}
+
+
+def _shared_turn(game, narrate):
+    ai = MockAIClient([{"actions": [DECK, COOK]}, narrate])
+    service.set_ai_client_for_tests(ai)
+    a, e = game.connect("astrid"), game.connect("eirik")
+    game.dice(18, 15, 15)
+    cards = {h: game.say(h, t) for h, t in (("astrid", "Осматриваю палубу"), ("eirik", "Готовлю похлёбку"))}
+    for h, c in cards.items():
+        game.send(h, "action.confirm", action_id=c["action_id"])
+    wait_for(lambda: game.hand_state("astrid")["turn"]["phase"] == "rolling", tries=160)
+    for h, c in cards.items():
+        game.send(h, "roll.perform", action_id=c["action_id"])
+    narration(a)
+    wait_for(lambda: len(ai.calls) == 2)
+    return ai, a, e
+
+
+def test_request_one_gives_each_hero_only_his_own_context(game):
+    ai, a, e = _shared_turn(game, {"public": "Тихо.", "blocks": {}})
+    first = json.loads(ai.calls[0]["user_prompt"].split("\n", 1)[1])
+    ctx = {p["hero_id"]: json.dumps(p["context"], ensure_ascii=False) for p in first["players"]}
+    assert "молот" not in ctx["astrid"] and "топор" not in ctx["eirik"]       # снаряжение чужого героя не уходит
+    assert ctx["astrid"] != ctx["eirik"]
+
+
+def test_request_two_never_mixes_private_finds_between_players_or_leaks_hidden_truth(game):
+    ai, a, e = _shared_turn(game, {"public": "Тихо.", "blocks": {}})
+    second = json.loads(ai.calls[1]["user_prompt"])
+    own = {p["hero_id"]: p["revealed"] for p in second["players"]}
+    assert own["eirik"] == [] and any("пергамент" in line for line in own["astrid"])
+    for secret in SECRETS:
+        assert secret not in json.dumps(ai.calls, ensure_ascii=False)
+    assert "hidden" not in json.dumps(second, ensure_ascii=False)
+
+
+def test_a_hallucinated_secret_in_the_story_cannot_reach_another_hero(game):
+    leaky = {"public": "Палуба скрипит.", "blocks": {
+        "eirik": "Астрид нашла: под перевёрнутой шлюпкой лежит мешочек, в нём пергамент про трюм."}}
+    ai, a, e = _shared_turn(game, leaky)
+    wait_for(lambda: game.hand_state("eirik")["turn"]["no"] == 2)
+    narration(e)                                                          # рассказ хода дошёл до Эйрика
+    assert "пергамент про трюм" not in json.dumps(game.hand_state("eirik"), ensure_ascii=False)
+    assert "пергамент про трюм" not in json.dumps(game.table_state(), ensure_ascii=False)
+
+
+def test_items_found_by_ai_are_private_to_their_owner(client):
+    g = Game(client, heroes=("vald", "astrid"))
+    g.start()
+    narrate = {"public": "Тихо.", "blocks": {}, "items": [
+        {"hero_id": "vald", "name": "Серебряная фибула", "kind": "trinket"}]}
+    ai = MockAIClient([{"actions": [dict(COOK, hero_id="vald"), DECK]}, narrate])
+    service.set_ai_client_for_tests(ai)
+    a, v = g.connect("astrid"), g.connect("vald")
+    g.dice(15, 15, 15)
+    cards = {h: g.say(h, t) for h, t in (("vald", "Готовлю похлёбку"), ("astrid", "Осматриваю палубу"))}
+    for h, c in cards.items():
+        g.send(h, "action.confirm", action_id=c["action_id"])
+    wait_for(lambda: g.hand_state("vald")["turn"]["phase"] == "rolling", tries=160)
+    for h, c in cards.items():
+        g.send(h, "roll.perform", action_id=c["action_id"])
+    wait_for(lambda: "Серебряная фибула" in g.hand_state("vald")["hero"]["inventory"], tries=120)   # рассказ и предметы приходят после хода
+    assert "Серебряная фибула" not in json.dumps(g.hand_state("astrid"), ensure_ascii=False)
+    assert "Серебряная фибула" not in json.dumps(g.table_state(), ensure_ascii=False)
+    g.close()

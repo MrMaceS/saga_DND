@@ -17,7 +17,7 @@ export class Socket {
     };
     this.ws.onclose = (ev) => {
       clearInterval(this.ping); this.onStatus(false, ev.code);
-      if (this.closed || ev.code === 4401) return;       // 4401: токен недействителен, повторять бессмысленно
+      if (this.closed || ev.code === 4401 || ev.code === 4000) return;   // 4401: токен недействителен, 4000: вышли или сагу закрыли
       const delay = Math.min(8000, 500 * 2 ** this.retry++);
       this.timer = setTimeout(() => this.connect(), delay);
     };

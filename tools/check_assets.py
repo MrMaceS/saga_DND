@@ -25,4 +25,6 @@ views = [f"{v}.webp" for levels in scenario["views"].values() for v in levels.va
 total += check("Виды мест (1280x720, webp)", sorted(set(views)))
 total += check("Озвучка кат-сцен (mp3)", [c["audio"] for c in cutscenes.values()])  # допускаются также .ogg и .wav
 total += check("Кадры кат-сцен (1280x720, webp, по желанию)", [f"cutscenes/stills/{c}.webp" for c in cutscenes])
+smalls = [f"{d}/small/{p.name}" for d in ("heroes", "enemies", "views", "cutscenes/stills") for p in sorted((assets / d).glob("*.webp"))]
+total += check("Облегчённые копии для телефонов (python tools/make_small_assets.py)", smalls)
 print("\nВсё на месте." if not total else f"\nНе хватает файлов: {total}. Игра запустится и без них.")

@@ -11,10 +11,18 @@ export function monogram(heroId, name, size) {
     s('text', { x: 20, y: 26, 'text-anchor': 'middle', 'font-size': 18, 'font-family': 'Georgia,serif', fill: `hsl(${hh} 40% 85%)` }, letter));
 }
 
+// Портреты исходно 1792×2400: браузер декодирует картинку целиком, и список из 11 героев занимал ~190 МБ.
+// Поэтому для маленьких аватарок берём облегчённую копию assets/heroes/small (см. tools/make_small_assets.py).
+export const heroImage = (heroId, size) => (size <= 160 ? `/assets/heroes/small/${heroId}.webp` : `/assets/heroes/${heroId}.webp`);
+
 export function avatar(heroId, name, size = 40) {
   const holder = h('span', { style: `display:inline-flex;width:${size}px;height:${size}px;flex:none`, title: name || heroId });
-  const img = h('img', { class: 'avatar', width: size, height: size, alt: name || heroId, src: `/assets/heroes/${heroId}.webp` });
-  img.addEventListener('error', () => { holder.replaceChildren(monogram(heroId, name, size)); }, { once: true });
+  const img = h('img', { class: 'avatar', width: size, height: size, alt: name || heroId, src: heroImage(heroId, size), loading: 'lazy', decoding: 'async' });
+  let triedFull = size > 160;       // нет облегчённой копии: пробуем оригинал, потом монограмма
+  img.addEventListener('error', () => {
+    if (!triedFull) { triedFull = true; img.src = `/assets/heroes/${heroId}.webp`; return; }
+    holder.replaceChildren(monogram(heroId, name, size));
+  });
   holder.append(img);
   return holder;
 }

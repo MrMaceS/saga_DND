@@ -4,8 +4,8 @@ import path from 'node:path';
 
 const WEB = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../web');
 const ORDER = {
-  table: ['shared/dom.js', 'shared/api.js', 'shared/socket.js', 'shared/mapavatar.js', 'shared/avatar.js', 'shared/map.js', 'shared/clocks.js', 'table/table.js'],
-  hand: ['shared/dom.js', 'shared/api.js', 'shared/socket.js', 'shared/mapavatar.js', 'shared/avatar.js', 'shared/map.js', 'hand/hand.js'],
+  table: ['shared/dom.js', 'shared/api.js', 'shared/socket.js', 'shared/mapavatar.js', 'shared/avatar.js', 'shared/map.js', 'shared/clocks.js', 'shared/sound.js', 'shared/diag.js', 'shared/cover.js', 'table/table.js'],
+  hand: ['shared/dom.js', 'shared/api.js', 'shared/socket.js', 'shared/mapavatar.js', 'shared/avatar.js', 'shared/map.js', 'shared/diag.js', 'shared/cover.js', 'hand/hand.js'],
 };
 export function bundle(page) {
   return ORDER[page].map((f) => {

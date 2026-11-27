@@ -7,13 +7,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.errors import SagaError
 
-CURRENT_SAVE_VERSION = 2
+CURRENT_SAVE_VERSION = 3
 
 # Таблицы с session_id (порядок важен только для читаемости снимка)
 SESSION_TABLES = [
     "player_binding", "hero_state", "injury", "location", "task", "clock", "npc", "fact", "fact_known_by",
     "zone_state", "hero_zone_visit", "action", "dice_roll", "story_event", "saga_book", "setting_vote",
-    "settlement", "building", "player_note", "ws_event",
+    "settlement", "building", "player_note", "ws_event", "turn_defense", "ai_item",
 ]
 
 

@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.errors import SagaError
 from app.engine import content
-from app.services import actions, rounds, savegame, votes, world
+from app.services import actions, death, savegame, turns, votes, world
 from app.services.sync import publish
 from engine import rules
 
@@ -58,28 +58,27 @@ async def handle_hand_message(db: AsyncSession, session: dict[str, Any], player:
     if not hero_id:
         raise SagaError("forbidden", "У вас нет героя")
 
-    if kind == "action.submit_text":
-        await actions.submit_text(db, session, player, str(p.get("raw_text", "")))
-    elif kind == "action.confirm":
+    if kind == "action.confirm":
         await actions.confirm_action(db, session, player, int(p.get("action_id", 0)))
+        await turns.advance(db, session["id"])              # объявили все: ход переходит к броскам
+    elif kind == "defense.roll":
+        await turns.defense_roll(db, session, player)
     elif kind == "action.cancel":
         await actions.cancel_action(db, session, player)
-    elif kind == "turn.end":
-        await rounds.end_turn(db, session, player)
-    elif kind == "turn.unend":
-        await rounds.unend_turn(db, session, player)
+    elif kind in ("turn.end", "turn.unend"):
+        return                                   # Free-Flow: «Закончить ход» не нужен (совместимость со старыми клиентами)
     elif kind == "move.step":
-        if session["round_phase"] != "declaring":
-            raise SagaError("invalid_phase")
         await actions.move_hero(db, session, hero_id, str(p.get("target_zone", "")))
     elif kind in ("whisper.send", "shout.send"):
-        if session["round_phase"] != "declaring":
-            raise SagaError("invalid_phase")
         await actions.communicate(db, session, hero_id, {
             "type": "whisper" if kind == "whisper.send" else "shout",
             "target_hero": str(p.get("target_hero", "")), "content": str(p.get("content", ""))[:200]})
+    elif kind == "spirit.whisper":
+        await death.whisper(db, session, player, str(p.get("text", "")))
+        await db.commit()
     elif kind == "consent.respond":
         await actions.consent_respond(db, session, player, int(p.get("action_id", 0)), bool(p.get("accept")))
+        await turns.advance(db, session["id"])
     elif kind == "fact.share":
         await _share_fact(db, session, player, p)
     elif kind == "exit.vote":
@@ -96,3 +95,19 @@ async def handle_hand_message(db: AsyncSession, session: dict[str, Any], player:
             await publish(db, session["id"], "table", "cutscene.skip", {})
     else:
         raise SagaError("action_unavailable", "Эта команда пока недоступна")
+
+
+
+# Команды с долгими внешними вызовами (ИИ): они сами берут замок сессии только на короткую запись.
+LONG_KINDS = {"action.submit_text", "roll.perform"}
+
+
+async def handle_long_message(sid: str, token: str, msg: dict[str, Any]) -> None:
+    """Герой берётся из БД по токену В МОМЕНТ команды: сокет открывают в лобби, до выбора героя,
+    поэтому `hero_id` на момент подключения устарел (раньше из-за этого второй телефон получал «У вас нет героя»)."""
+    kind = msg.get("type", "")
+    p = msg.get("payload", {}) or {}
+    if kind == "action.submit_text":
+        await actions.submit_text(sid, token, str(p.get("raw_text", "")))
+    elif kind == "roll.perform":
+        await turns.press_roll(sid, token, int(p.get("action_id", 0)))

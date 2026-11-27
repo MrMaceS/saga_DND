@@ -1,9 +1,15 @@
-import { h, clear, toast, cells, OUTCOMES, STAT_NAMES } from '../shared/dom.js';
+import { h, clear, toast, hpBar, hpPct, askConfirm, OUTCOMES, STAT_NAMES, rollSummary } from '../shared/dom.js';
 import { api, store } from '../shared/api.js';
 import { Socket } from '../shared/socket.js';
 import { avatar } from '../shared/avatar.js';
 import { renderMap } from '../shared/map.js';
 import { clockEl } from '../shared/clocks.js';
+import { sound } from '../shared/sound.js';
+import { installDiagnostics } from '../shared/diag.js';
+import { initCover } from '../shared/cover.js';
+initCover();
+
+installDiagnostics('table');
 
 const KEY = 'saga.table';
 const app = document.getElementById('app');
@@ -30,6 +36,7 @@ async function boot() {
 }
 
 function showStart() {
+  document.body.classList.add('cover');
   if (socket) { socket.close(); socket = null; }
   state = null;
   clear(app);
@@ -45,10 +52,26 @@ function showStart() {
     for (const s of list) {
       resumeBox.append(h('div', { class: 'card row' },
         h('div', { class: 'grow' }, h('b', { text: s.name }), h('div', { class: 'muted small', text: `Код ${s.code} · раунд ${s.round_no} · игроков ${s.players}` })),
-        h('button', { text: 'Продолжить', onclick: () => resume(s.code) })));
+        h('button', { text: 'Продолжить', onclick: () => resume(s.code) }),
+        h('button', { class: 'ghost', text: 'Удалить', onclick: async () => {
+          try { const r = await api.post(`/api/sessions/${s.code}/resume`); if (await discardSaga(s.code, r.table_token)) showStart(); }
+          catch (e) { toast(e.message); }
+        } })));
     }
   }).catch(() => resumeBox.append(h('p', { class: 'muted', text: 'Не удалось получить список сохранений.' })));
   app.append(screen);
+}
+
+async function discardSaga(code, token) {
+  if (!(await askConfirm('Удалить сагу вместе с сохранениями? Игроки вернутся на экран входа.', { yes: 'Удалить', no: 'Оставить' }))) return false;
+  try { await api.del(`/api/sessions/${code}`, { 'X-Table-Token': token }); }
+  catch (e) { toast(e.message); return false; }
+  return true;
+}
+
+async function leaveToMenu() {
+  if (!(await askConfirm('Выйти в главное меню? Сага сохранится, её можно продолжить из списка.', { yes: 'В меню', no: 'Остаться', danger: false }))) return;
+  store.del(KEY); sess = null; hideOverlay(); showStart();
 }
 
 async function resume(code) {
@@ -61,6 +84,7 @@ async function resume(code) {
 }
 
 async function showCreate() {
+  document.body.classList.add('cover');
   clear(app);
   let stories = [];
   try { stories = await api.stories(); } catch { toast('Не удалось загрузить истории'); }
@@ -79,7 +103,7 @@ async function showCreate() {
         h('p', { class: 'small', text: s.blurb }),
         h('div', { class: 'chip', text: s.playable ? `Рекомендуется ${s.recommended[0]}–${s.recommended[1]} · играть можно ${s.allowed[0]}–${s.allowed[1]}` : 'Скоро' })));
     }
-    for (let n = 2; n <= 10; n++) stepper.append(h('button', { class: n === count ? 'sel' : '', text: String(n), onclick: () => { count = n; draw(); } }));
+    for (let n = 2; n <= 6; n++) stepper.append(h('button', { class: n === count ? 'sel' : '', text: String(n), onclick: () => { count = n; draw(); } }));
     const st = stories.find((s) => s.id === selected);
     hint.textContent = st ? `Сценарий подстроится под ${count} игроков. Сложность и число врагов не меняются.` : '';
   };
@@ -113,19 +137,24 @@ function connect() {
 
 function onMessage(msg) {
   const p = msg.payload;
-  if (msg.type === 'table.state') { state = p; render(); }
+  if (msg.type === 'table.state') { state = p; sound.setMusic(p.music); render(); }
   else if (msg.type === 'narration.public') { narration.push(p); narration = narration.slice(-6); updateNarration(); }
-  else if (msg.type === 'cutscene.play') playCutscene(p);
-  else if (msg.type === 'cutscene.skip') hideOverlay();
+  else if (msg.type === 'cutscene.play') enqueueCutscene(p);
+  else if (msg.type === 'cutscene.skip') skipCutscenes();
   else if (msg.type === 'roll.public') showDice(p);
   else if (msg.type === 'vote.request') toast(p.text || 'Идёт голосование', 'info');
+  else if (msg.type === 'session.closed') { store.del(KEY); sess = null; toast('Сага закрыта', 'info'); showStart(); }
   else if (msg.type === 'session.paused') toast('Сага сохранена и поставлена на паузу', 'info');
+  else if (msg.type === 'defense.result') toast(`${p.hero_name}: защита, урон ${p.damage} (осталось ${p.hp} хп)`, 'info', 6000);
+  else if (msg.type === 'gods.hint') toast(`Голос богов: ${p.text}`, 'info', 9000);
+  else if (msg.type === 'spirit.whisper') toast(`Дух ${p.hero_name}: ${p.text}`, 'info', 7000);
 }
 
 // ------------------------------------------------------------ рендер
 function render() {
   if (!state) return;
   const status = state.session.status;
+  document.body.classList.toggle('cover', status === 'lobby' || status === 'hero_select');
   if (status === 'lobby' || status === 'hero_select') renderLobby();
   else renderPlay();
   if (status === 'paused') showPause(); else if (overlay.dataset.kind === 'pause') hideOverlay();
@@ -166,12 +195,14 @@ function renderLobby() {
     h('div', { class: 'row' },
       h('button', { class: 'primary', id: 'btn-start', text: 'Начать сагу', disabled: !allReady, onclick: async () => {
         try { await api.post(`/api/sessions/${sess.code}/start`, {}, headers()); } catch (e) { toast(e.message); }
-      } }), allReady ? null : h('span', { class: 'muted', text: reason }))));
+      } }), allReady ? null : h('span', { class: 'muted', text: reason }),
+      h('span', { class: 'grow' }),
+      h('button', { class: 'ghost', id: 'btn-cancel-saga', text: 'Отменить сагу', onclick: async () => { if (await discardSaga(sess.code, sess.token)) { store.del(KEY); sess = null; showStart(); } } }))));
 }
 
 function renderPlay() {
   const st = state;
-  const tokens = (st.players || []).filter((p) => p.zone_id).map((p) => ({ hero_id: p.hero_id, name: p.hero_name, zone_id: p.zone_id, wounded: p.cells_used > 0 }));
+  const tokens = (st.players || []).filter((p) => p.zone_id).map((p) => ({ hero_id: p.hero_id, name: p.hero_name, zone_id: p.zone_id, wounded: p.hp < p.hp_max }));
   clear(app);
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   const mapBox = h('div', { class: 'map-wrap focus', id: 'focus-map' }, svg);
@@ -182,8 +213,15 @@ function renderPlay() {
     players.append(h('div', { class: 'player', 'data-hero': p.hero_id },
       avatar(p.hero_id, p.hero_name, 38),
       h('div', { class: 'grow' }, h('b', { text: p.hero_name }), h('div', { class: 'muted small', text: p.player_name })),
-      cells(p.endurance, p.cells_used),
-      h('span', { class: `chip ${p.turn_status === 'turn_ended' ? 'ok' : p.away ? 'bad' : ''}`, text: p.away ? 'нет связи' : p.turn_label })));
+      hpBar(p.hp, p.hp_max),
+      h('span', { class: `chip ${p.turn_status === 'awaiting_confirmation' ? 'warn' : p.away || p.left ? 'bad' : ''}`, text: p.left ? 'ушёл, ведёт диктор' : p.away ? 'нет связи' : p.turn_label }),
+      waitingFor(st, p) ? h('button', { class: 'ghost btn-skip', 'data-hero': p.hero_id, text: 'Пропустить', title: 'Герой осторожно держится без броска', onclick: () => skipHero(p.hero_id) }) : null));
+  }
+  const enemy = st.combat && st.combat.enemy;
+  if (enemy) {          // враг боя: имя и состояние словами (числа хп врага не показываются)
+    players.prepend(h('div', { class: 'player enemy', id: 'enemy-card', 'data-enemy': enemy.id },
+      h('b', { text: `⚔ ${enemy.name}` }), h('div', { class: 'grow' }, enemy.hp_pct != null ? hpPct(enemy.hp_pct) : null),
+      h('span', { class: 'chip bad', text: enemy.condition || enemy.status || '' })));
   }
   const tiles = h('div', { class: 'tiles', id: 'tiles' });
   for (const t of st.tiles || []) {
@@ -192,19 +230,64 @@ function renderPlay() {
   const reader = st.reader ? h('span', { class: 'chip', text: `📖 Читает вслух: ${heroName(st.reader)}` }) : null;
   const top = h('div', { class: 'top' },
     h('h2', { style: 'margin:0', text: `${st.session.name} · ${focus}` }),
-    h('span', { class: 'chip', id: 'round', text: `Раунд ${st.session.round_no}` }),
-    h('span', { class: `chip ${st.session.phase === 'resolving' ? 'warn' : ''}`, text: st.session.phase === 'resolving' ? 'Диктор рассказывает…' : 'Игроки решают' }),
+    h('span', { class: 'chip', id: 'round', text: `Ход ${st.session.round_no}` }),
+    h('span', { class: 'chip', id: 'phase', text: PHASES[st.session.phase] || '' }),
+    h('span', { class: 'chip', id: 'waiting', text: st.turn && st.turn.waiting_for.length ? `Ждём: ${st.turn.waiting_for.join(', ')}` : '' }),
+    st.combat && st.combat.active ? h('span', { class: 'chip bad', text: 'Бой' }) : null,
     reader, st.split ? h('span', { class: 'banner', text: 'Отряд разделён. Говорите только с теми, кто рядом' }) : null,
     h('span', { class: 'grow' }),
-    h('button', { id: 'btn-save', text: 'Сохранить', disabled: st.session.phase !== 'declaring', title: st.session.phase !== 'declaring' ? 'Сохранение после раунда' : '', onclick: saveNow }),
+    h('button', { id: 'btn-save', text: 'Сохранить', disabled: st.session.phase !== 'declaring', title: st.session.phase !== 'declaring' ? 'Сейчас сохранить нельзя' : '', onclick: saveNow }),
     h('button', { id: 'btn-exit', text: 'Сохранить и выйти', onclick: exitRequest }),
-    h('button', { id: 'btn-sound', class: 'ghost', text: soundOn ? '🔊' : '🔇', 'aria-label': 'Звук', onclick: () => { soundOn = !soundOn; render(); } }));
+    h('button', { id: 'btn-menu', class: 'ghost', text: 'В меню', onclick: leaveToMenu }),
+    h('button', { id: 'btn-sound', class: 'ghost', text: soundOn ? '🔊' : '🔇', 'aria-label': 'Звук', onclick: () => { soundOn = !soundOn; sound.setEnabled(soundOn); render(); } }));
   const narr = h('div', { class: 'narr', id: 'narration', 'aria-live': 'polite' });
   app.append(h('div', { class: 'play' }, top, mapBox,
-    h('div', { class: 'side' }, h('div', { class: 'card' }, h('h3', { text: 'Угрозы' }), clocks), h('div', { class: 'card' }, h('h3', { text: 'Отряд' }), players)),
+    h('div', { class: 'side' }, h('div', { class: 'card' }, h('h3', { text: 'Угрозы' }), clocks), h('div', { class: 'card' }, h('h3', { text: 'Отряд' }), players), rollFeedCard(st), voicesCard(st)),
     tiles, narr));
   drawMap(svg, tokens, clocks);
   updateNarration();
+  if (st.scene_lost) app.append(sceneLostPanel());
+}
+
+// Крупная лента бросков: «Рагнар: 14, ¾ ответа», новые снизу.
+function rollFeedCard(st) {
+  const rolls = (st.roll_feed || []).slice(-6);
+  if (!rolls.length) return null;
+  return h('div', { class: 'card stack', id: 'roll-feed' }, h('h3', { text: 'Броски' }),
+    ...rolls.map((r) => h('p', { class: `roll-line ${r.kind === 'defense' ? 'defense' : ''}`, 'data-roll': r.id, text: r.text })));
+}
+
+// «Голос богов» (намёки о смерти) и реплики духов: общая плашка Стола.
+function voicesCard(st) {
+  const gods = st.gods_voice || [];
+  const spirits = st.spirit_lines || [];
+  if (!gods.length && !spirits.length) return null;
+  return h('div', { class: 'card stack', id: 'voices' },
+    gods.length ? h('div', { id: 'gods-voice' }, h('h3', { text: 'Голос богов' }), ...gods.map((g) => h('p', { class: 'gods', text: g }))) : null,
+    spirits.length ? h('div', { id: 'spirit-lines' }, h('h3', { text: 'Духи шепчут' }), ...spirits.map((l) => h('p', { class: 'small', text: `${l.hero_name}: ${l.text}` }))) : null);
+}
+
+const PHASES = { declaring: 'Пишем заявки', parsing: 'Диктор разбирает заявки', rolling: 'Бросаем кубики', defending: 'Защита' };
+
+// Хост видит «Пропустить» только у того, кого сейчас ждёт ход.
+function waitingFor(st, p) {
+  const name = (p.hero_name || '').split(' ')[0];
+  return !p.away && !p.left && st.turn && st.turn.waiting_for.includes(name);
+}
+async function skipHero(heroId) {
+  try { await api.post(`/api/sessions/${sess.code}/skip/${heroId}`, {}, headers()); }
+  catch (e) { toast(e.message); }
+}
+
+function sceneLostPanel() {
+  return h('div', { class: 'overlay', id: 'scene-lost', role: 'alertdialog' }, h('div', { class: 'card stack' },
+    h('h2', { text: 'Сцена проиграна' }),
+    h('p', { text: 'Все герои пали. Сага может вернуться к последнему сохранению и начать сцену заново.' }),
+    h('button', { class: 'primary', id: 'btn-restart-scene', text: 'Начать сцену заново', onclick: restartScene })));
+}
+async function restartScene() {
+  try { await api.post(`/api/saves/${sess.code}/restart-scene`, {}, headers()); toast('Сцена начата заново', 'info'); }
+  catch (e) { toast(e.message); }
 }
 
 function drawMap(svg, tokens, clocksEl) {
@@ -225,7 +308,8 @@ function updateNarration() {
   clear(el);
   const last = narration.length ? narration[narration.length - 1] : (state && state.feed && state.feed.length ? state.feed[state.feed.length - 1] : null);
   if (!last) { el.append(h('span', { class: 'muted', text: 'Диктор ждёт ваших решений.' })); return; }
-  el.append(last.hero_id ? h('span', { class: 'who', text: heroName(last.hero_id) }) : null, last.text);
+  el.append(last.hero_id ? h('span', { class: 'who', text: heroName(last.hero_id) }) : null, last.text,
+    last.prompt ? h('div', { class: 'muted prompt', text: last.prompt }) : null);
 }
 
 async function saveNow() {
@@ -237,27 +321,91 @@ async function exitRequest() {
   catch (e) { toast(e.message); }
 }
 
-// ---------------------------------------------------------- оверлеи
-function clearTimers() { timers.forEach(clearTimeout); timers = []; }
-function hideOverlay() { clearTimers(); overlay.classList.add('hidden'); overlay.dataset.kind = ''; clear(overlay); }
+// ---------------------------------------------------------- оверлеи и кат-сцены
+const MAX_CUTSCENE_S = 75;           // страховка: звук длиннее не играем
+let cutQueue = [];                   // кат-сцены идут строго по одной
+let cutCurrent = null;               // { cs, media, finish }
+let lastCut = { id: '', at: 0 };
 
-function playCutscene(cs) {
+function clearTimers() { timers.forEach(clearTimeout); timers = []; }
+function stopMedia() {
+  if (!cutCurrent) return;
+  for (const m of cutCurrent.media) { try { m.pause(); } catch { /* уже остановлено */ } }
+  cutCurrent.media = [];
+}
+function hideOverlay() { clearTimers(); stopMedia(); if (!cutCurrent) sound.stopVoice(); cutCurrent = null; overlay.classList.add('hidden'); overlay.dataset.kind = ''; clear(overlay); }
+
+function enqueueCutscene(cs) {
+  const now = Date.now();
+  if (cs.id === lastCut.id && now - lastCut.at < 5000) return;   // защита от двойной доставки события
+  lastCut = { id: cs.id, at: now };
+  cutQueue.push(cs);
+  if (!cutCurrent) nextCutscene();
+}
+
+function nextCutscene() {
+  const cs = cutQueue.shift();
+  if (!cs) { sound.stopVoice(); sound.unduck(); hideOverlay(); return; }
+  runCutscene(cs);
+}
+
+function skipCutscenes() {
+  cutQueue = [];
+  sound.stopVoice(); sound.unduck();
+  hideOverlay();
+}
+
+function runCutscene(cs) {
+  sound.stopVoice(); sound.duck();               // один голос за раз; музыка и эмбиент приглушены
   clearTimers(); clear(overlay);
   overlay.dataset.kind = 'cutscene'; overlay.classList.remove('hidden');
   const sub = h('div', { class: 'sub', 'aria-live': 'assertive' });
-  const backdrop = cs.video_url ? h('video', { class: 'bg', src: cs.video_url, autoplay: true, muted: true, loop: true, playsinline: true })
+  const media = [];
+  const backdrop = cs.video_url ? h('video', { class: 'bg', src: cs.video_url, loop: true, playsinline: true })
     : cs.still_url ? h('img', { class: 'bg', src: cs.still_url, alt: '' }) : null;
-  if (backdrop && cs.video_url) backdrop.muted = true;   // голос диктора идёт отдельной дорожкой
+  if (backdrop && cs.video_url) {
+    backdrop.muted = true;                        // голос диктора идёт отдельной дорожкой, звук видео не нужен
+    media.push(backdrop);
+    try { const pr = backdrop.play(); if (pr && pr.catch) pr.catch(() => {}); } catch { /* автозапуск недоступен */ }
+  }
   overlay.append(backdrop, h('div', { class: 'letter t' }), h('div', { class: 'letter b' }),
     h('div', { class: 'fg' }, h('div', { class: 'muted', text: cs.title }), sub,
       h('div', { class: 'muted small', text: 'Пропустить: большинство игроков нажимает «Пропустить» на телефоне' })));
-  for (const line of cs.subtitles) timers.push(setTimeout(() => { sub.textContent = line.text; }, line.time * 1000));
-  if (cs.audio_url && soundOn) { const a = new Audio(cs.audio_url); a.play().catch(() => toast('Нажмите на экран, чтобы включить звук', 'info')); }
-  timers.push(setTimeout(hideOverlay, (cs.duration + 2.5) * 1000));
+
+  let done = false;
+  const current = { cs, media, finish: null };
+  const finish = () => { if (done) return; done = true; clearTimers(); stopMedia(); cutCurrent = null; nextCutscene(); };
+  current.finish = finish;
+  cutCurrent = current;
+  const showLines = (scale) => { for (const line of cs.subtitles) timers.push(setTimeout(() => { sub.textContent = line.text; }, line.time * 1000 * scale)); };
+  const timedOnly = () => { showLines(1); timers.push(setTimeout(finish, (cs.duration + 2.5) * 1000)); };
+
+  if (cs.audio_url && soundOn && typeof Audio !== 'undefined') {
+    const audio = sound.playVoice(cs.audio_url) || new Audio(cs.audio_url);
+    media.push(audio);
+    let started = false;
+    const begin = () => {
+      if (started || done) return;
+      started = true;
+      const real = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : cs.duration;
+      showLines(real / cs.duration);              // субтитры растягиваются под реальную длину озвучки
+      timers.push(setTimeout(finish, Math.min(real + 1.5, MAX_CUTSCENE_S) * 1000));
+    };
+    audio.addEventListener('playing', begin);
+    audio.addEventListener('ended', () => { timers.push(setTimeout(finish, 1200)); });
+    audio.addEventListener('error', () => { if (!started) { started = true; timedOnly(); } });
+    try {
+      const pr = audio.play();
+      if (pr && pr.catch) pr.catch(() => { if (!started) { started = true; toast('Нажмите на экран, чтобы включить звук', 'info'); timedOnly(); } });
+    } catch { started = true; timedOnly(); }
+    timers.push(setTimeout(() => { if (!started) { started = true; timedOnly(); } }, 4000));   // звук не стартовал
+  } else {
+    timedOnly();
+  }
 }
 
 function showDice(r) {
-  if (overlay.dataset.kind === 'cutscene') return;
+  if (cutCurrent || cutQueue.length) return;      // во время кат-сцены кубик не перебивает рассказ
   clearTimers(); clear(overlay); overlay.dataset.kind = 'dice'; overlay.classList.remove('hidden');
   const num = h('div', { class: 'num', text: '…' });
   const box = h('div', { class: 'dice spin' }, h('div', { text: `${r.hero_name} · ${r.label}` }), num,
@@ -267,12 +415,14 @@ function showDice(r) {
   const spin = setInterval(() => { num.textContent = String(((i++ * 7) % 20) + 1); }, 70);
   timers.push(setTimeout(() => {
     clearInterval(spin); box.classList.remove('spin'); num.textContent = String(r.natural);
-    box.querySelector('#dice-detail').textContent = `${r.natural} ${r.modifier >= 0 ? '+' : '−'} ${Math.abs(r.modifier)} против ${r.dc}: ${OUTCOMES[r.outcome] || r.outcome}`;
+    const two = r.dice && r.dice.length > 1 ? `кубики ${r.dice.join(' и ')}, ` : '';
+    box.querySelector('#dice-detail').textContent = two + rollSummary(r);
   }, 1100));
   timers.push(setTimeout(hideOverlay, 3600));
 }
 
 function showPause() {
+  cutQueue = []; stopMedia(); sound.stopVoice(); sound.unduck(); cutCurrent = null;
   clearTimers(); clear(overlay); overlay.dataset.kind = 'pause'; overlay.classList.remove('hidden');
   overlay.append(h('div', { class: 'card stack' }, h('h2', { text: 'Сага на паузе' }),
     h('p', { class: 'muted', text: 'Состояние сохранено. Игроки вернутся на своих героев, когда снова откроют телефоны.' }),

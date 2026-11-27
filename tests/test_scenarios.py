@@ -4,9 +4,10 @@ from pathlib import Path
 import pytest
 import yaml
 
+from app.engine import content
+
 ROOT = Path(__file__).resolve().parent.parent
 SCEN = yaml.safe_load((ROOT / "data" / "scenarios" / "ship_without_crew.yaml").read_text(encoding="utf-8"))
-ALLOWED_LEVELS = {10, 12, 14, 16}
 TERRAIN_TYPES = {"position", "height", "fire", "entangle"}
 
 
@@ -78,16 +79,17 @@ def test_enemy_roster_is_fixed_and_does_not_scale_with_players():
     assert SCEN["scaling"] == "none"
     assert len(SCEN["enemies"]) == 3
     for e in SCEN["enemies"]:
-        assert e["level"] in ALLOWED_LEVELS and e["cells"] >= 1
+        assert "level" not in e and "cells" not in e                # уровни и ячейки отменены
+        assert e["kind"] in content.enemies_catalog()               # хп и атака берутся из data/enemies.json
         assert e["zone"] in all_zones()
         assert not any("player" in key for key in e)
     assert SCEN["joins_combat_when"]["clock"] in {c["id"] for c in SCEN["clocks"]}
 
 
-def test_range_allows_two_to_ten_players():
-    assert SCEN["allowed_players"] == [2, 10]
+def test_range_allows_two_to_six_players():
+    assert SCEN["allowed_players"] == [2, 6]
     lo, hi = SCEN["recommended_players"]
-    assert 2 <= lo <= hi <= 10
+    assert 2 <= lo <= hi <= 6
 
 
 def test_terrain_and_npcs_are_placed_in_real_zones():
@@ -101,11 +103,9 @@ def test_roll_tables_use_known_clocks_and_all_outcomes():
     clocks = {c["id"] for c in SCEN["clocks"]}
     for name, table in SCEN["rolls"].items():
         for outcome, result in table["outcomes"].items():
-            assert outcome in {"great_success", "success", "minimal_success", "fail",
-                               "fail_with_consequence", "critical_fail"}
+            assert outcome in {"critical_fail", "fail", "quarter", "half", "three_quarters", "full"}
             assert set(result.get("clocks", {})) <= clocks
-    assert "info_level" in SCEN["rolls"]["check_hold"]["outcomes"]["minimal_success"]
-    assert SCEN["rolls"]["check_hold"]["outcomes"]["minimal_success"]["info_level"] == 1
+            assert "info_level" not in result and "base" not in table      # уровни знания считает сервер по доле
 
 
 def test_views_match_info_levels_of_known_zones():
@@ -123,3 +123,20 @@ def test_cutscenes_have_audio_ids_in_assets_plan():
 def test_aliases_point_to_real_zones():
     for zone, words in SCEN["zone_aliases"].items():
         assert zone in all_zones() and words
+
+
+def test_every_cutscene_trigger_is_known_and_the_intro_comes_first():
+    from app.engine.scene import CUTSCENE_TRIGGERS
+    assert {c["trigger"] for c in SCEN["cutscenes"]} <= CUTSCENE_TRIGGERS
+    ids = [c["id"] for c in SCEN["cutscenes"] if c["trigger"] in ("intro", "scene_start")]
+    assert ids[:2] == ["cs_prologue", "cs_ship_arrives"]
+
+
+def test_unknown_cutscene_trigger_is_rejected_by_the_loader(tmp_path):
+    import copy, yaml
+    from app.engine.scene import ScenarioLoader, ScenarioValidationError
+    bad = copy.deepcopy(SCEN)
+    bad["cutscenes"].append({"id": "cs_ship_arrives", "trigger": "intro_typo"})
+    (tmp_path / "x.yaml").write_text(yaml.safe_dump(bad, allow_unicode=True), encoding="utf-8")
+    with pytest.raises(ScenarioValidationError):
+        ScenarioLoader(tmp_path).load("x")

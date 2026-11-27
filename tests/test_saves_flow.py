@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from helpers import Game, collect_until, until_state
+from helpers import Game, act, collect_until, until_state
 
 
 @pytest.fixture()
@@ -20,17 +20,19 @@ def H(g):
 
 
 def play_round(g):
-    g.send("astrid", "turn.end"); g.send("eirik", "turn.end")
-    collect_until(g.hands["astrid"], "round.started")
+    act(g, "astrid", "Готовлю похлёбку")
 
 
 def test_autosave_exists_after_start_and_replaces_itself_each_round(game):
     saves = game.client.get(f"/api/saves/{game.code}", headers=H(game)).json()
-    assert [s["kind"] for s in saves] == ["auto"] and saves[0]["round_no"] == 1
+    assert sorted(s["kind"] for s in saves) == ["auto", "evening"]           # автосохранение и снимок начала сцены
+    assert next(s for s in saves if s["kind"] == "auto")["round_no"] == 1
     game.connect("astrid"); game.connect("eirik")
     play_round(game)
     saves = game.client.get(f"/api/saves/{game.code}", headers=H(game)).json()
-    assert [s["kind"] for s in saves] == ["auto"] and saves[0]["round_no"] == 2
+    assert sorted(s["kind"] for s in saves) == ["auto", "evening"]
+    assert next(s for s in saves if s["kind"] == "auto")["round_no"] == 2
+    assert next(s for s in saves if s["kind"] == "evening")["round_no"] == 1   # начало сцены не перезаписывается
 
 
 def test_saves_need_the_table_token(game):
@@ -101,7 +103,7 @@ def test_resume_gives_new_table_token_and_old_one_stops_working(game):
 def test_export_and_import_validate_save_version(game):
     slot = game.client.post(f"/api/saves/{game.code}/manual", headers=H(game)).json()["slot_id"]
     snap = game.client.get(f"/api/saves/{game.code}/export/{slot}", headers=H(game)).json()
-    assert snap["save_version"] == 2 and "player_binding" in snap["tables"]
+    assert snap["save_version"] == 3 and "player_binding" in snap["tables"] and "turn_defense" in snap["tables"]
     bad = dict(snap, save_version=1)
     r = game.client.post(f"/api/saves/{game.code}/import", json=bad, headers=H(game))
     assert r.status_code == 400                         # во время игры импорт запрещён в любом случае

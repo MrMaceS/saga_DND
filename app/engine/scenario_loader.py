@@ -6,7 +6,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.errors import SagaError
-from app.engine import content
+from app.engine import abilities, content
 from app.engine.scene import ScenarioValidationError
 
 
@@ -55,18 +55,28 @@ async def initialize_scenario(db: AsyncSession, session_id: str, story_id: str,
         await db.execute(
             text("INSERT INTO npc (session_id, id, name, attitude, state_json) VALUES (:s, :id, :n, :a, :st)"),
             {"s": session_id, "id": npc["id"], "n": npc["name"], "a": npc["attitude"],
-             "st": json.dumps({"zone": npc["zone"], "state": npc["state"]}, ensure_ascii=False)})
+             "st": json.dumps({"zone": npc["zone"], "state": npc["state"], "kind": "npc",
+                               **_combat_numbers(npc.get("kind")), "unyielding": bool(npc.get("unyielding", False)),
+                               "reveals": npc.get("reveals", {})}, ensure_ascii=False)})
+    # Враги: состав фиксирован сценарием (число игроков на него не влияет).
+    for enemy in data.get("enemies", []):
+        await db.execute(
+            text("INSERT INTO npc (session_id, id, name, attitude, state_json) VALUES (:s, :id, :n, 'hostile', :st)"),
+            {"s": session_id, "id": enemy["id"], "n": enemy.get("name") or enemy["kind"].replace("_", " "),
+             "st": json.dumps({"zone": enemy["zone"], "state": "active", "kind": enemy["kind"],
+                               **_combat_numbers(enemy["kind"]),
+                               "fears": enemy.get("fears", [])}, ensure_ascii=False)})
 
     hero_ids = [p["hero_id"] for p in players]
     for pl in players:
         h = heroes[pl["hero_id"]]
         await db.execute(
-            text("INSERT INTO hero_state (session_id, hero_id, stats_json, endurance, fate, location_id, zone_id, "
+            text("INSERT INTO hero_state (session_id, hero_id, stats_json, endurance, hp, location_id, zone_id, "
                  "abilities_json, inventory_json, secrets_json, goal_progress) VALUES (:s, :h, :stats, :end, "
-                 ":fate, :loc, :zone, :ab, :inv, :sec, 0)"),
-            {"s": session_id, "h": h["id"], "stats": json.dumps(h["stats"]), "end": h["endurance"],
-             "fate": 1, "loc": start_loc, "zone": start_zone,
-             "ab": json.dumps({"minor_ready": True}), "inv": json.dumps(h["start_items"], ensure_ascii=False),
+                 ":hp, :loc, :zone, :ab, :inv, :sec, 0)"),
+            {"s": session_id, "h": h["id"], "stats": json.dumps(h["stats"]), "end": 0,
+             "hp": h["hp"], "loc": start_loc, "zone": start_zone,
+             "ab": json.dumps(abilities.empty_state()), "inv": json.dumps(h["start_items"], ensure_ascii=False),
              "sec": json.dumps({"story": "sealed", "personal": "known"})})
         await db.execute(text("INSERT OR IGNORE INTO hero_zone_visit (session_id, hero_id, zone_id) "
                               "VALUES (:s, :h, :z)"), {"s": session_id, "h": h["id"], "z": start_zone})
@@ -83,6 +93,14 @@ async def initialize_scenario(db: AsyncSession, session_id: str, story_id: str,
             await add_fact(db, session_id, f"task:{task['id']}:{level}", task["levels"][level], level,
                            "narrator", 0, hero_ids)
     return data
+
+
+def _combat_numbers(kind: str | None) -> dict[str, Any]:
+    """Хп и атака врага по его виду из data/enemies.json (раздел 7). Неизвестный вид: пусто."""
+    e = content.enemies_catalog().get(kind or "")
+    if not e:
+        return {}
+    return {"enemy_kind": e["kind"], "hp": e["hp"], "hp_max": e["hp"], "attack": e["attack"], "boss": e["boss"]}
 
 
 async def add_fact(db: AsyncSession, session_id: str, fact_id: str, fact_text: str, level: int,

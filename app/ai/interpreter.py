@@ -1,21 +1,5 @@
-"""Интерпретатор действий игроков: Gemini со структурным выводом, проверкой по контексту и повторами."""
-import json
-import logging
-from pathlib import Path
+"""Контекст героя для разбора заявок и проверка ответа ИИ по этому контексту (сам запрос ИИ №1 в app/ai/turn.py)."""
 from typing import Any
-
-from pydantic import ValidationError
-
-from app.ai.client import AIClient, AIClientError
-from app.ai.fallback import interpreter_fallback
-from app.ai.schemas import InterpreterResponse
-
-logger = logging.getLogger(__name__)
-
-_INTERPRETER_PROMPT = (
-    Path(__file__).resolve().parent.parent.parent / "prompts" / "interpreter_system.md"
-).read_text(encoding="utf-8")
-MAX_ATTEMPTS = 3
 
 
 def build_interpreter_context(hero_id: str, known_zones: list[str], zone_aliases: dict[str, list[str]],
@@ -48,35 +32,10 @@ def validate_against_context(result: dict[str, Any], context: dict[str, Any]) ->
     for hero in [result.get("target_hero"), *(result.get("needs_consent_from") or [])]:
         if hero and hero_ids and hero not in hero_ids:
             errors.append(f"герой {hero!r} не найден")
+    enemy_ids = {e["id"] for e in [*context.get("enemies", []), *context.get("captives", [])] if "id" in e}
+    if result.get("target_enemy") and enemy_ids and result["target_enemy"] not in enemy_ids:
+        errors.append(f"цель {result['target_enemy']!r} здесь не найдена")
     side = result.get("side_action")
     if side and hero_ids and side.get("target_hero") not in hero_ids:
         errors.append(f"side_action.target_hero={side.get('target_hero')!r} не найден")
     return errors
-
-
-async def interpret_action(client: AIClient, model: str, hero_id: str, raw_text: str,
-                           context: dict[str, Any]) -> dict[str, Any]:
-    """Возвращает проверенный разбор действия. После трёх неудач работает офлайн-интерпретатор."""
-    base_prompt = (f"КОНТЕКСТ СЦЕНЫ:\n{json.dumps(context, ensure_ascii=False, indent=2)}\n\n"
-                   f"Игрок пишет: {raw_text}")
-    schema = InterpreterResponse.model_json_schema()
-    feedback = ""
-    for attempt in range(1, MAX_ATTEMPTS + 1):
-        try:
-            raw = await client.generate(model=model, system_prompt=_INTERPRETER_PROMPT,
-                                        user_prompt=base_prompt + feedback, temperature=0.0,
-                                        response_schema=schema)
-            validated = InterpreterResponse(**raw).model_dump()
-            validated["hero_id"] = hero_id  # подмена hero_id невозможна
-            problems = validate_against_context(validated, context)
-            if not problems:
-                return validated
-            feedback = "\n\nОшибка предыдущего ответа: " + "; ".join(problems) + ". Исправь и верни JSON."
-            logger.warning("Интерпретатор, попытка %s: %s", attempt, problems)
-        except AIClientError as e:
-            logger.error("Интерпретатор недоступен: %s", e)
-            break
-        except (ValidationError, TypeError, ValueError) as e:
-            feedback = f"\n\nОшибка схемы предыдущего ответа: {str(e)[:300]}. Верни корректный JSON."
-            logger.warning("Интерпретатор, попытка %s, схема: %s", attempt, e)
-    return interpreter_fallback(context, raw_text)

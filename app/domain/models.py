@@ -6,7 +6,7 @@ SessionStatus = Literal["lobby", "hero_select", "oath", "playing", "paused", "fi
 class SessionCreate(BaseModel):
     name: str = Field(..., min_length=3, max_length=60)
     story_id: str
-    player_count: int = Field(..., ge=2, le=10)
+    player_count: int = Field(..., ge=2, le=6)
 
 
 class SessionResponse(BaseModel):
@@ -39,7 +39,6 @@ class HeroPublic(BaseModel):
     title: str
     archetype: str
     stats: dict[str, int]
-    endurance: int
     gift_name: str
     action_ability_name: str
 

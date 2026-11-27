@@ -1,6 +1,7 @@
 :root{
   --bg:#0d0e11; --panel:#171a20; --panel2:#1f232b; --line:#323844; --bone:#e9e2d0; --dim:#9a9484;
   --red:#b8323a; --red2:#e0545c; --steel:#5b8db3; --gold:#d0a94b; --green:#5c9a6b; --fog:#1c2a38;
+  --cover-custom:linear-gradient(#0000,#0000);
   --radius:10px; --font:"Segoe UI",system-ui,-apple-system,Roboto,sans-serif; --serif:Georgia,"Times New Roman",serif;
 }
 *{box-sizing:border-box}
@@ -21,7 +22,7 @@ input:focus,textarea:focus,select:focus,button:focus-visible{outline:2px solid v
 .muted{color:var(--dim)}.small{font-size:.85em}
 .chip{display:inline-flex;align-items:center;gap:.35em;padding:.2em .7em;border-radius:999px;border:1px solid var(--line);background:var(--panel2);font-size:.85em;white-space:nowrap}
 .chip.ok{border-color:var(--green);color:var(--green)}.chip.warn{border-color:var(--gold);color:var(--gold)}.chip.bad{border-color:var(--red2);color:var(--red2)}
-.cells{display:inline-flex;gap:3px}.cell{width:12px;height:12px;border-radius:3px;border:1px solid var(--bone);background:transparent}.cell.used{background:var(--red);border-color:var(--red2)}
+.hpbar{position:relative;display:inline-block;width:96px;height:16px;border:1px solid var(--bone);border-radius:4px;overflow:hidden;vertical-align:middle}.hpfill{position:absolute;inset:0 auto 0 0;background:var(--red)}.hpnum{position:relative;display:block;text-align:center;font-size:12px;line-height:16px}
 .toast-zone{position:fixed;left:50%;transform:translateX(-50%);bottom:14px;z-index:99;display:flex;flex-direction:column;gap:6px;align-items:center;width:min(92vw,520px)}
 .toast{background:#2a1517;border:1px solid var(--red2);color:var(--bone);padding:.6em 1em;border-radius:var(--radius);box-shadow:0 4px 18px #000a;width:100%}
 .toast.info{background:#15222d;border-color:var(--steel)}
@@ -43,3 +44,18 @@ svg.map{width:100%;height:100%;display:block;background:radial-gradient(ellipse 
 .clock{display:flex;flex-direction:column;align-items:center;width:104px;text-align:center}
 .clock svg{width:76px;height:76px}.clock .name{font-size:.85em;min-height:2.3em}
 .clock .stage{font-size:.75em;color:var(--dim)}
+.modal{position:fixed;inset:0;background:#000b;z-index:120;display:grid;place-items:center;padding:1em}
+.modal .card{max-width:420px;width:100%}
+/* Стартовая картинка: свой файл assets/ui/cover.webp, иначе кадр пролога. Нет файла, остаётся тёмный фон. */
+body.cover{
+  background:
+    linear-gradient(180deg,#0d0e11b0 0%,#0d0e1166 38%,#0d0e11d8 100%),
+    var(--cover-custom,linear-gradient(#0000,#0000)) center/cover no-repeat,
+    url('/assets/cutscenes/stills/small/cs_prologue.webp') center/cover no-repeat,
+    var(--bg);
+}
+body.cover h1,body.cover h2{text-shadow:0 2px 16px #000}
+body.cover .card,body.cover .story,body.cover .player{background:#171a20ee}   /* без backdrop-filter и fixed-фона: на слабых Android они роняют вкладку */
+
+.overlay{position:fixed;inset:0;background:rgba(0,0,0,.72);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px}.overlay .card{max-width:440px}.gods{font-style:italic}
+.roll-line{font-size:1.25em;margin:.15em 0}.roll-line.defense{color:var(--red)}.enemy-hp{width:120px}.ability .primary{align-self:flex-start}

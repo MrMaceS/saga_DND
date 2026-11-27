@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "note": "Числа настроены симулятором баланса (tools/balance_sim.py, тесты tests/test_balance_sim.py) под цель раздела 7: бой 4 героев против 2 обычных врагов 4–6 раундов, смерть героя в 5–10% боёв. В разделе 7 хп обычных врагов заданы двумя противоречащими способами (100 хп в начале раздела и 30/50/60 в таблице); таблица даёт бой в 2,6–3 раунда, поэтому обычные враги стоят 100 хп, волк остаётся 30 (почти безопасен). Атаки боссов взяты из спецификации.",
+  "enemies": [
+    {
+      "kind": "wolf",
+      "name": "Волк",
+      "hp": 30,
+      "attack": 12,
+      "boss": false,
+      "attack_source": "tuned"
+    },
+    {
+      "kind": "fog_guard",
+      "name": "Страж тумана",
+      "hp": 100,
+      "attack": 50,
+      "boss": false,
+      "attack_source": "tuned"
+    },
+    {
+      "kind": "torch_raider",
+      "name": "Чужак с факелом",
+      "hp": 100,
+      "attack": 50,
+      "boss": false,
+      "attack_source": "tuned"
+    },
+    {
+      "kind": "assassin",
+      "name": "Убийца в плаще",
+      "hp": 100,
+      "attack": 58,
+      "boss": false,
+      "attack_source": "tuned"
+    },
+    {
+      "kind": "tyodvar",
+      "name": "Тьёдвар Утопленник",
+      "hp": 100,
+      "attack": 50,
+      "boss": false,
+      "attack_source": "tuned"
+    },
+    {
+      "kind": "white_alpha",
+      "name": "Белый вожак",
+      "hp": 250,
+      "attack": 75,
+      "boss": true,
+      "attack_source": "spec"
+    },
+    {
+      "kind": "cold_debtor",
+      "name": "Хладный Должник",
+      "hp": 250,
+      "attack": 80,
+      "boss": true,
+      "attack_source": "spec"
+    }
+  ]
+}

@@ -2,7 +2,7 @@
 id: ship_without_crew
 title: Корабль без команды
 recommended_players: [2, 6]
-allowed_players: [2, 10]
+allowed_players: [2, 6]
 scaling: none            # число врагов, сложность и часы НЕ зависят от числа игроков
 time: night
 light: dark
@@ -115,14 +115,23 @@ clocks:
      on_full_text: "Тени находят дорогу к селению"}
 
 enemies:                   # состав фиксирован для любого числа игроков
-  - {id: guard_1, kind: fog_guard, level: 12, cells: 2, equipment: none, fears: [fire, iron], zone: rocks}
-  - {id: guard_2, kind: fog_guard, level: 12, cells: 2, equipment: none, fears: [fire, iron], zone: rocks}
-  - {id: guard_3, kind: fog_guard, level: 12, cells: 2, equipment: none, fears: [fire, iron], zone: rocks}
+  - {id: guard_1, name: "Страж тумана", kind: fog_guard, equipment: none, fears: [fire, iron], zone: rocks}
+  - {id: guard_2, name: "Страж тумана", kind: fog_guard, equipment: none, fears: [fire, iron], zone: rocks}
+  - {id: guard_3, name: "Страж тумана", kind: fog_guard, equipment: none, fears: [fire, iron], zone: rocks}
 joins_combat_when: {clock: shore_shadows, at_least: 3}
 
 npcs:
-  - {id: tyodvar, name: Тьёдвар Утопленник, zone: hold, state: captive,
-     level: 14, cells: 3, attitude: neutral}
+  - id: tyodvar
+    name: Тьёдвар Утопленник
+    zone: hold
+    state: captive
+    kind: tyodvar
+    attitude: neutral
+    unyielding: false        # упрямый пленный: рычаг не берёт, бросок с помехой
+    reveals:               # слои правды; importance: common (обычная: с рычагом без броска) или important (важная: бросок с помехой)
+      1: {text: "Тьёдвар хрипит: «Стража идёт за мной, не за вами».", importance: common}
+      2: {text: "Тьёдвар шепчет: «Руну на канате вырезал свой. Кто-то на борту хотел, чтобы корабль ушёл к богине».", importance: important}
+      3: {text: "Тьёдвар сдаётся: «Ярла держат в селении, в длинном доме. Предатель сидит рядом с ним за столом».", importance: important}
 
 terrain:                   # типы: position, height, fire, entangle
   - {id: barrel_tar, zone: pier, type: fire, names: [бочка, бочка со смолой]}
@@ -142,26 +151,20 @@ item_defs:                 # предметы занимают слоты рюк
   parchment_third_strike: {name: "пергамент", kind: clue, text: "На пергаменте всего несколько слов: «Не открывайте трюм до третьего удара»."}
   comb_fresh_rune: {name: "сломанный гребень", kind: clue, text: "Сломанный гребень с вырезанной руной, слишком свежей, чтобы быть старой."}
 
-rolls:
-  check_hold:
-    base: normal
+rolls:                     # исходы по шкале: critical_fail (натуральная 1), fail, quarter, half, three_quarters, full
+  check_hold:              # уровни знания считает сервер по доле результата, здесь только последствия
     outcomes:
-      great_success: {info_level: 3}
-      success: {info_level: 2}
-      minimal_success: {info_level: 1}
-      fail: {clocks: {anchor: 1}}
-      fail_with_consequence: {effects: [torch_out, grab_check_10]}
-      critical_fail: {clocks: {shore_shadows: 2}, effects: [strike_sounds_outside]}
+      critical_fail: {clocks: {shore_shadows: 2}, effects: [torch_out, strike_sounds_outside]}
   search_deck:
-    base: normal
     outcomes:
-      success: {info_level: 3, items: [pouch_silver, parchment_third_strike]}
-      minimal_success: {info_level: 1, items: [comb_fresh_rune]}
-      fail: {}
-      fail_with_consequence: {clocks: {third_strike: 1}}
+      quarter: {items: [comb_fresh_rune]}
+      half: {items: [pouch_silver]}
+      three_quarters: {items: [pouch_silver]}
+      full: {items: [pouch_silver, parchment_third_strike]}
       critical_fail: {clocks: {third_strike: 1}, effects: [light_wound_first_hero_in_zone]}
 
 cutscenes:
+  - {id: cs_prologue, trigger: intro}
   - {id: cs_ship_arrives, trigger: scene_start}
   - {id: cs_shadows_pier, trigger: clock_milestone}
   - {id: cs_third_strike, trigger: clock_full}

@@ -1,113 +1,121 @@
-"""Сценарные тесты боя. Идентификаторы B-xx соответствуют docs/TEST_PLAN.md."""
+"""Бой по хп (раздел 7): урон = атака × доля, защита симметрична, раны по частям тела, кровотечение, сдача врага."""
 import pytest
-from engine import rules
-from app.engine.dice import DiceRoller
-from app.engine.combat import CombatManager
+
+from app.engine import combat
+from engine import rules as r
 
 
-def test_B_01_combat_v8_example_astrid_rage():
-    """B-01: Пример из combat_v8.md: Астрид использует Ярость (+4 к боевым проверкам)."""
-
-    roller = DiceRoller(preset=[9])
-    combat = CombatManager(roller)
-
-    result = combat.resolve_hero_attack(
-        hero_stat=4,
-        wound_mod=0,
-        enemy_level=12,
-        bonus=4
-    )
-
-    assert result.success is True
-    assert result.enemy_cells_lost == 1
+# ---------------------------------------------------------------------------------- урон и защита
+@pytest.mark.parametrize("attack,share,expected", [
+    (20, 1.0, 20), (20, 0.75, 15), (20, 0.5, 10), (20, 0.25, 5), (20, 0.0, 0),
+    (16, 0.75, 12), (10, 0.25, 3), (8, 0.5, 4), (75, 0.25, 19),            # округление половины вверх
+])
+def test_damage_is_attack_times_share(attack, share, expected):
+    assert r.damage_dealt(attack, share) == expected
 
 
-def test_B_01_combat_v8_example_eirik_fire():
-    """B-01: Пример из combat_v8.md: Эйрик использует местность «Огонь» (+2)."""
-    roller = DiceRoller(preset=[11])
-    combat = CombatManager(roller)
-
-    result = combat.resolve_hero_attack(
-        hero_stat=3,
-        wound_mod=0,
-        enemy_level=12,
-        bonus=2
-    )
-
-    assert result.success is True
-    assert result.enemy_cells_lost == 1
+@pytest.mark.parametrize("attack,defense_share,expected", [
+    (18, 1.0, 0),            # полный успех защиты: уклонился
+    (18, 0.0, 18),           # провал: полный урон
+    (20, 0.5, 10), (20, 0.75, 5), (20, 0.25, 15), (75, 1.0, 0), (80, 0.0, 80),
+])
+def test_defense_is_symmetric_to_attack(attack, defense_share, expected):
+    assert r.damage_taken(attack, defense_share) == expected
 
 
-def test_B_02_defend_reaction_success():
-    """B-02: Реакция «Защититься» успешна."""
-
-    roller = DiceRoller(preset=[8, 4])
-    combat = CombatManager(roller)
-
-    result = combat.resolve_defend_reaction(
-        hero_stat=4,
-        wound_mod=0,
-        enemy_level=12,
-        position_bonus=0
-    )
-
-    assert result.success is True
-    assert result.wound is None
-    assert "отбит" in result.log_message
+def test_attack_and_defense_cover_the_whole_scale_without_gaps():
+    for out in r.Outcome:
+        s = r.share_of(out)
+        assert r.damage_dealt(40, s) + r.damage_taken(40, s) == 40            # доля урона и доля уклонения дают целое
 
 
-def test_B_02_counter_reaction_success():
-    """B-02: Реакция «Контратаковать» успешна (срывает удар и бьёт в ответ)."""
-    roller = DiceRoller(preset=[8, 4])
-    combat = CombatManager(roller)
-
-    result = combat.resolve_counter_reaction(
-        hero_stat=4,
-        wound_mod=0,
-        enemy_level=12
-    )
-
-    assert result.success is True
-    assert result.enemy_cells_lost == 1
-    assert result.wound is None
+@pytest.mark.parametrize("bad", [-0.1, 1.1])
+def test_damage_rejects_wrong_share(bad):
+    with pytest.raises(ValueError):
+        r.damage_dealt(10, bad)
+    with pytest.raises(ValueError):
+        r.damage_taken(10, bad)
 
 
-def test_B_02_counter_reaction_failure_heavier_wound():
-    """B-02: Провал контратаки даёт ранение на ступень тяжелее."""
-    roller = DiceRoller(preset=[5, 4])
-    combat = CombatManager(roller)
-
-    result = combat.resolve_counter_reaction(
-        hero_stat=4,
-        wound_mod=0,
-        enemy_level=12
-    )
-
-    assert result.success is False
-    assert result.wound is not None
-    assert result.wound.severity == rules.Severity.MEDIUM
-    assert result.wound.body_part == rules.BodyPart.ARM
+# -------------------------------------------------------------------------------------------- раны
+@pytest.mark.parametrize("damage,expected", [
+    (0, None), (19, None), (20, r.Severity.LIGHT), (39, r.Severity.LIGHT), (40, r.Severity.HEAVY), (80, r.Severity.HEAVY),
+])
+def test_wound_severity_by_single_hit_damage(damage, expected):
+    assert r.wound_severity_for_damage(damage) == expected
 
 
-def test_B_04_cover_ally_logic():
-    """B-04: «Прикрыть»: проверка, что действие тратится, но защищает союзника."""
+def test_leg_wound_gives_disadvantage_on_movement_and_jumps_arm_on_attacks():
+    leg, arm, torso = (r.Wound(r.Severity.LIGHT, p) for p in (r.BodyPart.LEG, r.BodyPart.ARM, r.BodyPart.TORSO))
+    assert r.wound_disadvantage([leg], "movement") and r.wound_disadvantage([leg], "pursuit")
+    assert r.wound_disadvantage([leg], "combat") == [] and r.wound_disadvantage([leg], "search") == []
+    assert r.wound_disadvantage([arm], "combat") and r.wound_disadvantage([arm], "movement") == []
+    assert r.wound_disadvantage([torso], "combat") == [] and r.wound_disadvantage([], "combat") == []
 
-    roller = DiceRoller()
-    combat = CombatManager(roller)
 
-    assert combat.can_strike_hero("sigrid") is True
-    combat.register_strike("sigrid")
-    combat.register_strike("sigrid")
-    combat.register_strike("sigrid")
-    assert combat.can_strike_hero("sigrid") is False
+def test_wounds_are_disadvantage_not_numeric_penalty():
+    assert not hasattr(r, "total_wound_penalty") and not hasattr(r, "cells_used") and not hasattr(r, "is_downed")
+    assert not hasattr(r.Wound(r.Severity.LIGHT, r.BodyPart.ARM), "penalty")
 
-def test_B_attack_equal_to_enemy_level_is_a_hit_per_design():
-    """Регрессия: «минимальный успех» (ровно или +1…+2) раньше считался промахом, а по правилам это попадание."""
-    from app.engine.combat import CombatManager
-    from app.engine.dice import DiceRoller
-    res = CombatManager(DiceRoller(preset=[8])).resolve_hero_attack(hero_stat=4, wound_mod=0, enemy_level=12)  # 8+4 = 12
-    assert res.success and res.enemy_cells_lost == 1
-    miss = CombatManager(DiceRoller(preset=[5])).resolve_hero_attack(hero_stat=4, wound_mod=0, enemy_level=12)
-    assert not miss.success and not miss.enemy_counterstrike
-    fumble = CombatManager(DiceRoller(preset=[1])).resolve_hero_attack(hero_stat=4, wound_mod=0, enemy_level=12)
-    assert fumble.enemy_counterstrike
+
+def test_only_a_bleeding_wound_costs_five_hp_per_action_and_wounds_do_not_stack():
+    light = r.Wound(r.Severity.LIGHT, r.BodyPart.ARM)
+    heavy = r.Wound(r.Severity.HEAVY, r.BodyPart.TORSO, bleeding=True)
+    assert r.bleeding_loss([]) == 0 and r.bleeding_loss([light]) == 0
+    assert r.bleeding_loss([heavy]) == 5
+    assert r.bleeding_loss([heavy, r.Wound(r.Severity.HEAVY, r.BodyPart.LEG, bleeding=True)]) == 5
+
+
+@pytest.mark.parametrize("share,expected", [(0.0, "none"), (0.25, "none"), (0.5, "stopped"), (0.75, "stopped"), (1.0, "healed")])
+def test_bandage_results(share, expected):
+    assert r.bandage_result(share) == expected
+
+
+# ------------------------------------------------------------------------------------------ враги
+def enemy(hp=50, hp_max=50, state="active"):
+    return {"hp": hp, "hp_max": hp_max, "state": state, "attack": 18}
+
+
+def test_hit_reduces_enemy_hp():
+    e = enemy()
+    assert combat.hit_enemy(e, 15) == ["enemy hit: -15"] and e["hp"] == 35 and e["state"] == "active"
+
+
+def test_enemy_surrenders_at_twenty_percent_or_less():
+    e = enemy()
+    effects = combat.hit_enemy(e, 40)                       # остаётся 10 из 50: ровно 20%
+    assert e["hp"] == 10 and e["state"] == "captive" and "enemy surrenders" in effects
+    e2 = enemy()
+    combat.hit_enemy(e2, 39)                                # остаётся 11: ещё держится
+    assert e2["state"] == "active"
+    assert r.surrenders(10, 50) and not r.surrenders(11, 50) and not r.surrenders(0, 50)
+
+
+def test_boss_surrenders_by_the_same_rule():
+    boss = enemy(250, 250)
+    combat.hit_enemy(boss, 200)                             # 50 из 250: ровно 20%
+    assert boss["state"] == "captive"
+
+
+def test_killing_blow_defeats_and_hp_never_goes_negative():
+    e = enemy(hp=10)
+    assert "enemy defeated" in combat.hit_enemy(e, 99) and e["hp"] == 0 and e["state"] == "defeated"
+
+
+def test_capture_never_kills_and_leaves_the_enemy_a_prisoner():
+    e = enemy(hp=10)
+    effects = combat.hit_enemy(e, 99, capture=True)
+    assert e["hp"] == 1 and e["state"] == "captive" and "enemy defeated" not in effects
+
+
+def test_only_standing_enemies_retaliate():
+    assert combat.can_retaliate(enemy()) and combat.can_retaliate(enemy(state="engaged"))
+    assert not combat.can_retaliate(enemy(state="captive")) and not combat.can_retaliate(enemy(state="defeated"))
+    assert not combat.can_retaliate(enemy(hp=0))
+
+
+@pytest.mark.parametrize("hp,expected", [(50, "цел"), (38, "цел"), (37, "ранен"), (21, "ранен"), (20, "тяжело ранен"),
+                                         (11, "тяжело ранен"), (10, "при последнем издыхании"), (1, "при последнем издыхании"),
+                                         (0, "повержен")])
+def test_public_condition_words_hide_the_numbers(hp, expected):
+    assert combat.condition_of(hp, 50) == expected

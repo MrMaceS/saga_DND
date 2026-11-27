@@ -3,6 +3,11 @@ from pathlib import Path
 from typing import Any
 import yaml
 
+from engine import rules
+
+
+CUTSCENE_TRIGGERS = {"intro", "scene_start", "clock_milestone", "clock_full", "task_level", "combat_defeat", "end"}
+
 
 class ScenarioValidationError(Exception):
     """Ошибка валидации сценария."""
@@ -79,6 +84,11 @@ class ScenarioLoader:
         # C-05: часы
         tasks = {t["id"] for t in data["tasks"]}
         cutscenes = {c["id"] for c in data["cutscenes"]}
+        for c in data["cutscenes"]:
+            # Неизвестный триггер раньше молча не срабатывал (так пропал пролог): теперь это ошибка сценария.
+            if c.get("trigger") not in CUTSCENE_TRIGGERS:
+                raise ScenarioValidationError(
+                    f"Кат-сцена {c['id']}: неизвестный триггер {c.get('trigger')!r}, допустимы {sorted(CUTSCENE_TRIGGERS)}")
         for c in data["clocks"]:
             if c["location"] not in data["locations"]:
                 raise ScenarioValidationError(f"Часы {c['id']} ссылаются на несуществующую локацию")
@@ -92,16 +102,22 @@ class ScenarioLoader:
         # C-06: враги
         if data["scaling"] != "none":
             raise ScenarioValidationError("scaling должен быть 'none'")
-        allowed_levels = {10, 12, 14, 16}
         for e in data["enemies"]:
-            if e["level"] not in allowed_levels:
-                raise ScenarioValidationError(f"Враг {e['id']}: недопустимый уровень {e['level']}")
+            if "level" in e or "cells" in e:
+                raise ScenarioValidationError(f"Враг {e['id']}: уровни и ячейки отменены, хп и атака берутся из data/enemies.json")
             if e["zone"] not in zones:
                 raise ScenarioValidationError(f"Враг {e['id']} размещён в несуществующей зоне")
 
+        for npc in data.get("npcs", []):                      # раздел 6: каждая тайна обычная или важная
+            for level, reveal in (npc.get("reveals") or {}).items():
+                if not isinstance(reveal, dict) or reveal.get("importance") not in ("common", "important") \
+                        or not reveal.get("text"):
+                    raise ScenarioValidationError(
+                        f"NPC {npc['id']}, слой {level}: нужны text и importance (common или important)")
+
         # C-07: диапазон игроков
-        if data["allowed_players"] != [2, 10]:
-            raise ScenarioValidationError("allowed_players должен быть [2, 10]")
+        if data["allowed_players"] != [2, 6]:
+            raise ScenarioValidationError("allowed_players должен быть [2, 6]")
 
         # C-08: местность и NPC
         terrain_types = {"position", "height", "fire", "entangle"}
@@ -119,7 +135,7 @@ class ScenarioLoader:
         # C-09: таблицы бросков
         for name, table in data["rolls"].items():
             for outcome in table["outcomes"]:
-                if outcome not in {"great_success", "success", "minimal_success", "fail", "fail_with_consequence", "critical_fail"}:
+                if outcome not in {o.value for o in rules.Outcome}:
                     raise ScenarioValidationError(f"Таблица {name}: недопустимый исход {outcome}")
 
         # C-10: виды

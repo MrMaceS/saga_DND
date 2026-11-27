@@ -12,27 +12,28 @@ from enum import Enum
 from typing import Mapping, Sequence
 
 # ---------------------------------------------------------------- константы
-BASE_DC = {"easy": 9, "normal": 11, "hard": 14}
-TAG_MODS = {
-    # условия мира (добавляет сервер)
-    "dark": 1, "no_light": 1, "fog": 1, "alone": 2, "with_partner": -1,
-    # подход (определяет интерпретатор)
-    "prepared": -1, "careful": -1, "rushed": 1, "noisy": 1,
-}
-DC_MIN, DC_MAX = 5, 25
 
-WOUND_PENALTY_CAP = -5
-MAX_STRIKES_PER_ROUND = 3
+# Хп и атака (раздел 7): у героя 100 хп, у босса 250; без оружия атака 8.
+HERO_HP = 100
+BOSS_HP = 250
+UNARMED_ATTACK = 8
+HEAVY_ARMOR_WORDS = ("доспех", "кольчуг", "латы", "панцир", "бронь")   # запасной вариант для старых предметов
+
+# Шкала результата (GAMEPLAY_VISION, раздел 3): считается по сумме d20 и характеристики.
+SCALE_FAIL_MAX = 3          # 1-3 провал
+SCALE_QUARTER_MAX = 6       # 4-6 четверть ответа
+SCALE_HALF_MAX = 9          # 7-9 половина
+SCALE_THREE_QUARTERS_MAX = 12   # 10-12 три четверти; 13 и больше полный ответ
+
+# Сложность выражается только преимуществом и помехой. Бывшие числовые теги сведены к ним.
+ADVANTAGE_TAGS = {"prepared": "подготовка", "careful": "осторожность", "tool": "инструмент",
+                  "with_partner": "помощь напарника"}
+DISADVANTAGE_TAGS = {"rushed": "спешка", "noisy": "шум", "dark": "темнота", "no_light": "темнота",
+                     "fog": "туман", "alone": "в одиночку"}
+
 MAX_OCCUPIED_LOCATIONS = 5
-DEFEND_BONUS = 2           # «Защититься» всегда чуть надёжнее контратаки
-SHOUT_BASE_DC = 8
-DYING_CLOCK_START = 3
 MAX_INFO_LEVEL = 3
-ALLY_INFO_CAP = 2
 
-SELF_HEAL_BASE_DC = {"light": 8, "medium": 12, "heavy": 16}
-NO_KIT_PENALTY = 4
-RESCUE_DC = {"drag": 10, "drag_armored": 12, "stabilize": 10, "return_from_beyond": 14}
 
 # Правила голосования: кто решает.
 SETTING_VOTE_RULE = {
@@ -40,17 +41,30 @@ SETTING_VOTE_RULE = {
     "save_and_exit": "unanimous", "skip_cutscene": "majority",
 }
 
-AUTO_READY_STATUSES = {"downed", "unconscious", "ai", "away"}
+AUTO_READY_STATUSES = {"downed", "unconscious", "ai", "away"}   # downed в БД значит «погиб»
+
+# Состояния врага, при которых возможен допрос (captive — исходное правило).
+INTERROGATABLE_STATES = {"captive", "captured", "restrained", "defeated", "prisoner"}
 
 
 # ------------------------------------------------------------ проверка d20
 class Outcome(str, Enum):
-    CRITICAL_FAIL = "critical_fail"
-    FAIL_WITH_CONSEQUENCE = "fail_with_consequence"
-    FAIL = "fail"
-    MINIMAL_SUCCESS = "minimal_success"
-    SUCCESS = "success"
-    GREAT_SUCCESS = "great_success"
+    """Исход по шкале (раздел 3 спецификации). Значение строки уходит в БД, сценарии и на экраны."""
+    CRITICAL_FAIL = "critical_fail"      # натуральная 1: всегда провал
+    FAIL = "fail"                        # 1-3
+    QUARTER = "quarter"                  # 4-6: четверть ответа
+    HALF = "half"                        # 7-9
+    THREE_QUARTERS = "three_quarters"    # 10-12
+    FULL = "full"                        # 13 и больше или натуральная 20
+
+
+
+
+SHARE = {Outcome.CRITICAL_FAIL: 0.0, Outcome.FAIL: 0.0, Outcome.QUARTER: 0.25, Outcome.HALF: 0.5,
+         Outcome.THREE_QUARTERS: 0.75, Outcome.FULL: 1.0}
+SUCCESSES = (Outcome.QUARTER, Outcome.HALF, Outcome.THREE_QUARTERS, Outcome.FULL)
+FAILURES = (Outcome.CRITICAL_FAIL, Outcome.FAIL)
+ADVANTAGE, DISADVANTAGE = "advantage", "disadvantage"
 
 
 def _check_d20(natural: int) -> None:
@@ -58,41 +72,103 @@ def _check_d20(natural: int) -> None:
         raise ValueError(f"d20 вне диапазона: {natural}")
 
 
-def roll_outcome(natural: int, modifier: int, dc: int) -> Outcome:
-    """d20 + модификатор против сложности (единая таблица исходов)."""
+def score_outcome(natural: int, total: int) -> Outcome:
+    """Исход по шкале. natural: кубик, который засчитан; total: он же плюс характеристика (и ранения)."""
     _check_d20(natural)
     if natural == 1:
         return Outcome.CRITICAL_FAIL
     if natural == 20:
-        return Outcome.GREAT_SUCCESS
-    diff = natural + modifier - dc
-    if diff >= 8:
-        return Outcome.GREAT_SUCCESS
-    if diff >= 3:
-        return Outcome.SUCCESS
-    if diff >= 0:
-        return Outcome.MINIMAL_SUCCESS
-    if diff >= -4:
+        return Outcome.FULL
+    if total <= SCALE_FAIL_MAX:
         return Outcome.FAIL
-    return Outcome.FAIL_WITH_CONSEQUENCE
+    if total <= SCALE_QUARTER_MAX:
+        return Outcome.QUARTER
+    if total <= SCALE_HALF_MAX:
+        return Outcome.HALF
+    if total <= SCALE_THREE_QUARTERS_MAX:
+        return Outcome.THREE_QUARTERS
+    return Outcome.FULL
 
 
-def compute_difficulty(base: str, tags: Sequence[str]) -> int:
-    """Сложность = база + теги. Числа игроков здесь нет сознательно."""
-    if base not in BASE_DC:
-        raise ValueError(f"неизвестная база: {base}")
-    unknown = [t for t in tags if t not in TAG_MODS]
-    if unknown:
-        raise ValueError(f"неизвестные теги: {unknown}")
-    dc = BASE_DC[base] + sum(TAG_MODS[t] for t in set(tags))
-    return max(DC_MIN, min(DC_MAX, dc))
+def share_of(outcome: Outcome | str) -> float:
+    """Доля ответа или урона: 0, 0.25, 0.5, 0.75, 1."""
+    return SHARE[Outcome(outcome)]
+
+
+def is_success(outcome: Outcome | str) -> bool:
+    return Outcome(outcome) in SUCCESSES
+
+
+def resolve_mode(advantage: bool, disadvantage: bool) -> str | None:
+    """Преимущество и помеха гасят друг друга: при обоих бросается один кубик."""
+    if advantage and not disadvantage:
+        return ADVANTAGE
+    if disadvantage and not advantage:
+        return DISADVANTAGE
+    return None
+
+
+def pick_die(dice: Sequence[int], mode: str | None) -> int:
+    """Какой из кубиков засчитан: лучший при преимуществе, худший при помехе, единственный без них."""
+    if not dice:
+        raise ValueError("нет кубиков")
+    for d in dice:
+        _check_d20(d)
+    if mode == ADVANTAGE:
+        return max(dice)
+    if mode == DISADVANTAGE:
+        return min(dice)
+    return dice[0]
+
+
+def edge_from_tags(tags: Sequence[str]) -> tuple[bool, bool, list[str]]:
+    """Старые теги сложности -> (есть преимущество, есть помеха, причины словами). Неизвестные теги игнорируются."""
+    adv = [ADVANTAGE_TAGS[t] for t in dict.fromkeys(tags) if t in ADVANTAGE_TAGS]
+    dis = [DISADVANTAGE_TAGS[t] for t in dict.fromkeys(tags) if t in DISADVANTAGE_TAGS]
+    return bool(adv), bool(dis), list(dict.fromkeys(adv + dis))
+
+
+def hero_attack(weapon: str | None, base_attack: int, inventory: Sequence[str], found: Sequence[int] = ()) -> int:
+    """Атака героя: лучшее из его оружия (пока оно в инвентаре, иначе кулаки 8) и найденного оружия от ИИ (found)."""
+    own = int(base_attack) if weapon and any(i.strip().lower() == weapon.strip().lower() for i in inventory) \
+        else UNARMED_ATTACK
+    return max([own, *found])
+
+
+def armor_kind(item: str | dict | None) -> str | None:
+    """Тип брони предмета: 'heavy', 'light' или None. У предметов от ИИ тип ставит сервер (поле armor);
+    у старых предметов без поля работает запасной вариант по ключевым словам (тяжёлая броня даёт помеху всех действий)."""
+    if isinstance(item, dict):
+        if item.get("armor") in ("heavy", "light"):
+            return item["armor"]
+        item = item.get("name")
+    if not item:
+        return None
+    name = str(item).lower()
+    return "heavy" if any(w in name for w in HEAVY_ARMOR_WORDS) else None
+
+
+def step_up(outcome: "Outcome | str") -> "Outcome":
+    """Результат на одну ступень шкалы выше (способности «+4»). Натуральная 1 остаётся провалом."""
+    out = Outcome(outcome)
+    order = [Outcome.FAIL, Outcome.QUARTER, Outcome.HALF, Outcome.THREE_QUARTERS, Outcome.FULL]
+    if out == Outcome.CRITICAL_FAIL or out == Outcome.FULL:
+        return out
+    return order[order.index(out) + 1]
+
+
+def levels_revealed(share: float, total_levels: int) -> int:
+    """Сколько уровней знания раскрыть: round(доля × число уровней), минимум один при любом успехе."""
+    if share <= 0 or total_levels <= 0:
+        return 0
+    return max(1, min(total_levels, int(share * total_levels + 0.5)))
+
+
+
+
 
 
 # ------------------------------------------------------------------ раны
-class Severity(str, Enum):
-    LIGHT = "light"
-    MEDIUM = "medium"
-    HEAVY = "heavy"
 
 
 class BodyPart(str, Enum):
@@ -102,54 +178,122 @@ class BodyPart(str, Enum):
     LEG = "leg"
 
 
-_ORDER = [Severity.LIGHT, Severity.MEDIUM, Severity.HEAVY]
-_CELLS = {Severity.LIGHT: 1, Severity.MEDIUM: 1, Severity.HEAVY: 2}
-_PENALTY = {Severity.LIGHT: -1, Severity.MEDIUM: -2, Severity.HEAVY: -3}
-AFFECTED_STATS = {
-    BodyPart.HEAD: ("wits", "spirit"), BodyPart.TORSO: ("strength",),
-    BodyPart.ARM: ("weapon_and_craft",), BodyPart.LEG: ("agility", "movement"),
-}
+
+
+
+
+
+
+
+
+
+
+
+
+# ------------------------------------------------------------------ раны и бой (раздел 7)
+class Severity(str, Enum):
+    LIGHT = "light"
+    HEAVY = "heavy"          # тяжёлая рана кровоточит
+
+
+# Пороги ран в разделе 7 не заданы: настроены симулятором баланса (tools/balance_sim.py) вместе с атаками врагов.
+WOUND_MIN_DAMAGE = 20
+HEAVY_WOUND_MIN_DAMAGE = 40
+BLEED_PER_ACTION = 5            # раздел 7: кровотечение -5 хп за действие
+SURRENDER_RATIO = 0.2           # решение заказчика: враг сдаётся при 20% хп и меньше
+# нога даёт помеху на движение и прыжки, рука на атаку (раздел 7)
+LEG_DISADVANTAGE_KINDS = ("movement", "pursuit")
+ARM_DISADVANTAGE_KINDS = ("combat",)
 
 
 @dataclass(frozen=True)
 class Wound:
     severity: Severity
     body_part: BodyPart
-
-    @property
-    def cells(self) -> int:
-        return _CELLS[self.severity]
-
-    @property
-    def penalty(self) -> int:
-        return _PENALTY[self.severity]
+    bleeding: bool = False
 
 
-def severity_from_shortfall(shortfall: int, natural: int = 10) -> Severity | None:
-    """Насколько не хватило до сложности. 1-4 лёгкое, 5-9 среднее, 10+ или натуральная 1 тяжёлое."""
-    if natural == 1:
+def damage_dealt(attack: int, share: float) -> int:
+    """Урон = атака × доля результата (0, ¼, ½, ¾, 1). Целое число, округление к ближайшему (половина вверх)."""
+    if attack < 0 or not 0 <= share <= 1:
+        raise ValueError("атака неотрицательна, доля от 0 до 1")
+    return int(attack * share + 0.5)
+
+
+def damage_taken(attack: int, defense_share: float) -> int:
+    """Защита симметрична атаке: полный успех уклоняется (0 урона), провал получает полный урон."""
+    if not 0 <= defense_share <= 1:
+        raise ValueError("доля от 0 до 1")
+    return damage_dealt(attack, 1.0 - defense_share)
+
+
+def wound_severity_for_damage(damage: int) -> Severity | None:
+    """Рана от одного удара: слабее порога ран нет, от порога лёгкая, от тяжёлого порога тяжёлая (кровоточит)."""
+    if damage >= HEAVY_WOUND_MIN_DAMAGE:
         return Severity.HEAVY
-    if shortfall <= 0:
-        return None
-    if shortfall <= 4:
+    if damage >= WOUND_MIN_DAMAGE:
         return Severity.LIGHT
-    if shortfall <= 9:
-        return Severity.MEDIUM
-    return Severity.HEAVY
+    return None
 
 
-def escalate(sev: Severity, steps: int = 1) -> Severity:
-    return _ORDER[min(_ORDER.index(sev) + steps, len(_ORDER) - 1)]
+def surrenders(hp: int, hp_max: int) -> bool:
+    """Враг сдаётся, пока жив и держится на 20% хп и меньше."""
+    return 0 < hp <= hp_max * SURRENDER_RATIO
 
 
-def deescalate(sev: Severity) -> Severity | None:
-    i = _ORDER.index(sev)
-    return None if i == 0 else _ORDER[i - 1]
+def wound_disadvantage(wounds: Sequence["Wound"], kind: str) -> list[str]:
+    """Причины помехи от ран на проверку своего вида: нога на движение и прыжки, рука на атаку."""
+    why: list[str] = []
+    if kind in LEG_DISADVANTAGE_KINDS and any(w.body_part == BodyPart.LEG for w in wounds):
+        why.append("рана ноги")
+    if kind in ARM_DISADVANTAGE_KINDS and any(w.body_part == BodyPart.ARM for w in wounds):
+        why.append("рана руки")
+    return why
 
 
-def adjust_for_body_part(sev: Severity, part: BodyPart) -> Severity:
-    """Голова и торс на ступень тяжелее."""
-    return escalate(sev) if part in (BodyPart.HEAD, BodyPart.TORSO) else sev
+def bleeding_loss(wounds: Sequence["Wound"]) -> int:
+    """Потеря хп за одно действие: -5, пока есть хоть одна кровоточащая рана (раны не складываются)."""
+    return BLEED_PER_ACTION if any(w.bleeding for w in wounds) else 0
+
+
+# ------------------------------------------------------------ смерть и воскрешение (раздел 9)
+RESURRECT_MIN_SHARE = 0.75      # воскресить: результат ¾ или выше
+RESURRECT_HP = 20               # воскресший встаёт с 20 хп
+RESURRECT_COST = 10             # воскрешающий получает 10 урона
+SPIRIT_MAX_CHARS = 50           # подсказка духа: свободный текст до 50 знаков
+
+
+def is_dead(hp: int) -> bool:
+    return hp <= 0
+
+
+def resurrection_succeeds(share: float) -> bool:
+    return share >= RESURRECT_MIN_SHARE
+
+
+def can_resurrect(resurrector_hp: int) -> bool:
+    """Цена воскрешения не должна убить воскрешающего (допущение шага 4)."""
+    return resurrector_hp > RESURRECT_COST
+
+
+def scene_lost(hps: Sequence[int]) -> bool:
+    """Сцена проиграна, когда погибли все герои."""
+    return bool(hps) and all(is_dead(h) for h in hps)
+
+
+def clean_spirit_line(raw: str | None) -> str | None:
+    """Реплика духа: пробелы схлопываются; пустая или длиннее 50 знаков не принимается (None)."""
+    line = " ".join((raw or "").split())
+    return line if 1 <= len(line) <= SPIRIT_MAX_CHARS else None
+
+
+def bandage_result(share: float) -> str:
+    """Перевязка: половина ответа и больше останавливает кровь, полный ответ закрывает рану; меньше ничего не даёт."""
+    if share >= 1.0:
+        return "healed"
+    if share >= 0.5:
+        return "stopped"
+    return "none"
 
 
 def body_part_from_d6(d6: int) -> BodyPart:
@@ -160,78 +304,25 @@ def body_part_from_d6(d6: int) -> BodyPart:
             4: BodyPart.ARM, 5: BodyPart.ARM, 6: BodyPart.LEG}[d6]
 
 
-def total_wound_penalty(wounds: Sequence[Wound]) -> int:
-    return max(WOUND_PENALTY_CAP, sum(w.penalty for w in wounds))
 
 
-def cells_used(wounds: Sequence[Wound]) -> int:
-    return sum(w.cells for w in wounds)
 
 
-def is_downed(used_cells: int, endurance: int) -> bool:
-    return used_cells >= endurance
 
 
 # ------------------------------------------------------------------- бой
-@dataclass(frozen=True)
-class DefenseResult:
-    parried: bool
-    wound: Wound | None
 
 
-@dataclass(frozen=True)
-class CounterResult:
-    success: bool
-    enemy_cells_lost: int
-    wound: Wound | None
 
 
-@dataclass(frozen=True)
-class AttackResult:
-    hit: bool
-    enemy_cells_lost: int
-    enemy_counterstrike: bool
 
 
-def resolve_defend(natural: int, stat: int, wound_mod: int, level: int, d6: int,
-                   position_bonus: int = 0) -> DefenseResult:
-    """Реакция «Защититься»: d20 + лучшая из Силы/Ловкости + 2 + позиция + штраф ран против уровня врага."""
-    _check_d20(natural)
-    total = natural + stat + DEFEND_BONUS + position_bonus + wound_mod
-    if natural == 20 or (natural != 1 and total >= level):
-        return DefenseResult(True, None)
-    sev = severity_from_shortfall(level - total, natural)
-    assert sev is not None
-    part = body_part_from_d6(d6)
-    return DefenseResult(False, Wound(adjust_for_body_part(sev, part), part))
 
 
-def resolve_counter(natural: int, stat: int, wound_mod: int, level: int, d6: int) -> CounterResult:
-    """Реакция «Контратаковать»: успех срывает удар и бьёт в ответ, провал даёт рану на ступень тяжелее."""
-    _check_d20(natural)
-    margin = natural + stat + wound_mod - level
-    if natural == 20 or (natural != 1 and margin >= 0):
-        cells = 2 if (natural == 20 or margin >= 8) else 1
-        return CounterResult(True, cells, None)
-    sev = severity_from_shortfall(-margin, natural)
-    assert sev is not None
-    part = body_part_from_d6(d6)
-    sev = escalate(adjust_for_body_part(sev, part))
-    return CounterResult(False, 0, Wound(sev, part))
 
 
-def resolve_attack(natural: int, stat: int, wound_mod: int, level: int, bonus: int = 0) -> AttackResult:
-    """Действие «Атака/Ударить» (и атакующая местность с bonus=2)."""
-    _check_d20(natural)
-    margin = natural + stat + wound_mod + bonus - level
-    if natural == 20 or (natural != 1 and margin >= 0):
-        cells = 2 if (natural == 20 or margin >= 8) else 1
-        return AttackResult(True, cells, False)
-    return AttackResult(False, 0, natural == 1)
 
 
-def strikes_allowed(already_received: int) -> bool:
-    return already_received < MAX_STRIKES_PER_ROUND
 
 
 def plan_melee(adjacency: Mapping[str, Sequence[str]], hero_zone: str, target_zone: str) -> str:
@@ -244,28 +335,14 @@ def plan_melee(adjacency: Mapping[str, Sequence[str]], hero_zone: str, target_zo
 
 
 def interrogation_allowed(enemy_state: str, enemy_zone: str, hero_zone: str) -> bool:
-    return enemy_state == "captive" and enemy_zone == hero_zone
+    return enemy_state in INTERROGATABLE_STATES and enemy_zone == hero_zone
 
 
 # ---------------------------------------------------------------- лечение
-def heal_dc(severity: Severity, self_heal: bool, has_kit: bool) -> int:
-    dc = SELF_HEAL_BASE_DC[severity.value]
-    return dc + (NO_KIT_PENALTY if self_heal and not has_kit else 0)
 
 
-def apply_heal(sev: Severity, natural: int, total: int, dc: int) -> Severity | None:
-    """None = рана исчезла. Натуральная 1 ухудшает, успех снижает на ступень."""
-    _check_d20(natural)
-    if natural == 1:
-        return escalate(sev)
-    if natural == 20 or total >= dc:
-        return deescalate(sev)
-    return sev
 
 
-def tick_dying(clock: int) -> tuple[int, bool]:
-    new = max(0, clock - 1)
-    return new, new == 0
 
 
 # ----------------------------------------------------------------- часы
@@ -320,10 +397,11 @@ def can_whisper(zone_a: str, zone_b: str) -> bool:
     return zone_a == zone_b
 
 
-def shout_dc(distance: int, noisy_or_night: bool) -> int:
+def shout_disadvantage(distance: int, noisy_or_night: bool) -> bool:
+    """Окрик в другую зону: помеха при расстоянии от двух зон, ночью или в шуме."""
     if distance < 1:
         raise ValueError("окрик нужен только для другой зоны")
-    return SHOUT_BASE_DC + 2 * distance + (2 if noisy_or_night else 0)
+    return distance >= 2 or noisy_or_night
 
 
 def can_open_location(occupied: set[str], target: str, leaving_last: bool = False) -> bool:
@@ -385,11 +463,6 @@ def raise_level(current: int, new: int, cap: int = MAX_INFO_LEVEL) -> int:
     return min(max(current, new), cap)
 
 
-def info_gain(outcome: Outcome, is_ally: bool) -> int:
-    base = {Outcome.MINIMAL_SUCCESS: 1, Outcome.SUCCESS: 2, Outcome.GREAT_SUCCESS: 3}.get(outcome, 0)
-    return min(base, ALLY_INFO_CAP) if is_ally else base
-
-
 def location_state(visited: bool, scouted_level: int, rumored: bool) -> str:
     if visited:
         return "visited"
@@ -409,3 +482,38 @@ def build_chips(tasks: Sequence[dict], hero_id: str, simple_pool: Sequence[str],
     story = [t["phrases"][t["level"]] for t in known[:max_story]]
     simple = simple_pool[rotation % len(simple_pool)] if simple_pool else None
     return {"story": story, "simple": simple}
+
+
+# ============================================================ Free-Flow (надстройка)
+# Функции ниже добавлены рефакторингом Free-Flow. Они опираются на эталонные
+# roll_outcome / compute_difficulty и не меняют исходных правил.
+
+
+
+
+
+
+
+
+
+
+
+def interrogation_edge(method: str, has_leverage: bool = False) -> tuple[bool, bool, list[str]]:
+    """Допрос: рычаг (улика) даёт преимущество, пытка шумная и даёт помеху.
+    Уговор и сделка отдельной сложности больше не имеют (она выражается только преимуществом и помехой)."""
+    tags: list[str] = []
+    if has_leverage:
+        tags.append("prepared")
+    if method == "torture":
+        tags.append("noisy")
+    return edge_from_tags(tags)
+
+
+# Статус «ждёт броска» хранится как awaiting_confirmation: он уже разрешён CHECK-ограничением схемы,
+# поэтому старые базы не нужно мигрировать.
+TURN_AWAITING_ROLL = "awaiting_confirmation"
+
+
+def can_act(turn_status: str | None) -> bool:
+    """Free-Flow: действовать может любой, кроме выбывших и уже бросающих кубик."""
+    return turn_status not in {"downed", "unconscious", "awaiting_confirmation"}

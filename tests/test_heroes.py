@@ -9,7 +9,7 @@ HEROES = DATA["heroes"]
 ENDURANCE = {"ragnar": 3, "astrid": 5, "eirik": 4, "sigrid": 2, "vald": 2, "gunnhild": 2,
              "torvald": 3, "bjorn": 4, "leif": 3, "helga": 2, "halldora": 5}
 STATS = ("strength", "agility", "wits", "spirit")
-REQUIRED = ["id", "name", "title", "stats", "endurance", "gift", "action_ability", "minor_ability",
+REQUIRED = ["id", "name", "title", "stats", "hp", "weapon", "attack", "gift", "action_ability", "minor_ability",
             "weakness", "goal", "secrets", "start_items", "growth", "interrogation"]
 
 
@@ -27,7 +27,7 @@ def test_hero_is_complete_and_balanced(hero):
     assert set(stats) == set(STATS)
     assert sum(stats.values()) == DATA["rules"]["stat_sum"] == 9
     assert all(1 <= v <= 4 for v in stats.values())
-    assert hero["endurance"] == ENDURANCE[hero["id"]]
+    assert hero["hp"] == 100 and "endurance" not in hero            # хп вместо ячеек стойкости
     assert hero["minor_ability"]["once_per"] == "scene"
     assert set(hero["secrets"]) == {"story", "personal"}
     assert len(hero["goal"]["steps"]) == 3
@@ -35,21 +35,11 @@ def test_hero_is_complete_and_balanced(hero):
     assert hero["action_ability"]["name"] and hero["gift"]["name"] and hero["weakness"]["name"]
 
 
-def test_endurance_roughly_follows_strength():
-    # Устойчивость не должна расходиться с Силой больше чем на 2 (защита от опечаток в данных).
-    for h in HEROES:
-        assert abs(h["endurance"] - (h["stats"]["strength"] + 1)) <= 2
-
-
-def test_only_gunnhild_and_helga_can_return_from_beyond():
-    can = {h["id"] for h in HEROES if h.get("rescue", {}).get("return_from_beyond")}
-    assert can == {"gunnhild", "helga"}
-
-
 def test_everyone_starts_without_wounds_in_rules():
     assert DATA["rules"]["growth_per_evening"] == 1
-    assert DATA["rules"]["wound_penalty_cap"] == -5
-    assert DATA["rules"]["inventory_slots"] == 4
+    assert not {"wound_cells", "wound_penalty", "wound_penalty_cap", "max_hits_per_round"} & set(DATA["rules"])   # ячеек и штрафов ран больше нет
+    assert "inventory_slots" not in DATA["rules"] and "fate_start" not in DATA["rules"]   # лимита слотов и судьбы больше нет
+    assert DATA["rules"]["hp_max"] == 100 and DATA["rules"]["unarmed_attack"] == 8
 
 
 def test_team_covers_all_four_stats_at_four():

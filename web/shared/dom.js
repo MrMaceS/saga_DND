@@ -31,12 +31,44 @@ export function toast(message, kind = 'error', ms = 4500) {
   zone.append(t);
   setTimeout(() => t.remove(), ms);
 }
-export function cells(total, used) {
-  return h('span', { class: 'cells', title: `Стойкость ${total - used} из ${total}` },
-    Array.from({ length: total }, (_, i) => h('span', { class: 'cell' + (i < used ? ' used' : '') })));
+// Полоска хп врага: только доля, без чисел (числа хп врага игрокам не показываются).
+export function hpPct(pct) {
+  const v = Math.max(0, Math.min(100, Number(pct) || 0));
+  return h('span', { class: 'hpbar enemy-hp', title: 'Здоровье врага', 'data-pct': v }, h('span', { class: 'hpfill', style: `width:${v}%` }));
+}
+
+// Полоска хп героя: заполнена на долю hp/max, число рядом.
+export function hpBar(hp, max) {
+  const pct = max > 0 ? Math.max(0, Math.min(100, Math.round((hp / max) * 100))) : 0;
+  return h('span', { class: 'hpbar', title: `Хп ${hp} из ${max}` },
+    h('span', { class: 'hpfill', style: `width:${pct}%` }), h('span', { class: 'hpnum', text: String(hp) }));
 }
 export const STAT_NAMES = { strength: 'Сила', agility: 'Ловкость', wits: 'Разум', spirit: 'Дух' };
 export const OUTCOMES = {
-  critical_fail: 'Критический провал', fail_with_consequence: 'Провал с последствием', fail: 'Провал',
-  minimal_success: 'Минимальный успех', success: 'Успех', great_success: 'Большой успех',
+  critical_fail: 'Критический провал', fail: 'Провал', quarter: '¼ ответа', half: '½ ответа',
+  three_quarters: '¾ ответа', full: 'Полный ответ',
+  // устаревшие исходы боя и лечения (до шага 3)
+  fail_with_consequence: 'Провал с последствием', minimal_success: 'Минимальный успех', success: 'Успех',
+  great_success: 'Большой успех',
 };
+export const MODE_LABELS = { advantage: 'с преимуществом', disadvantage: 'с помехой' };
+
+// Итог броска одной строкой: у проверок по шкале это сумма и доля ответа, у боя пока «против сложности».
+export function rollSummary(r) {
+  const out = OUTCOMES[r.outcome] || r.outcome || '';
+  if (r.dc == null) return `${r.total}${r.mode ? ` (${MODE_LABELS[r.mode]})` : ''}: ${out}`;
+  return `${r.natural} ${r.modifier >= 0 ? '+' : '−'} ${Math.abs(r.modifier)} против ${r.dc}: ${out}`;
+}
+
+export function askConfirm(message, { yes = 'Да', no = 'Отмена', danger = true } = {}) {
+  return new Promise((resolve) => {
+    const close = (value) => { box.remove(); resolve(value); };
+    const box = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true' },
+      h('div', { class: 'card stack' }, h('div', { text: message }),
+        h('div', { class: 'row' },
+          h('button', { class: danger ? 'primary' : '', id: 'modal-yes', text: yes, onclick: () => close(true) }),
+          h('button', { class: 'ghost', id: 'modal-no', text: no, onclick: () => close(false) }))));
+    document.body.append(box);
+    box.querySelector('#modal-no').focus();
+  });
+}

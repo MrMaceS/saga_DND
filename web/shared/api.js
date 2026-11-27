@@ -21,6 +21,7 @@ async function call(method, path, { body, headers } = {}) {
 export const api = {
   get: (p, headers) => call('GET', p, { headers }),
   post: (p, body, headers) => call('POST', p, { body: body || {}, headers }),
+  del: (p, headers) => call('DELETE', p, { headers }),
   stories: () => api.get('/api/stories'),
   heroes: () => api.get('/api/heroes'),
   resumable: () => api.get('/api/sessions/resumable'),
