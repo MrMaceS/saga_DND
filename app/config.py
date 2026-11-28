@@ -11,44 +11,33 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    # Gemini. Старые модели (1.5, 2.0, 2.5-flash) выведены из эксплуатации (404). При 404, 503 и 429 клиент не
-    # повторяет запрос к Gemini, а сразу отдаёт его запасному провайдеру (Groq).
     gemini_api_key: str = ""
-    model_interpreter: str = "gemini-3.8-flash"
-    model_narrator: str = "gemini-3.8-flash"
-    ai_timeout_s: int = 20                 # жёсткий потолок одного HTTP-вызова
-    # Одна попытка первого провайдера: короткая, чтобы запасной успел ответить до общего срока ниже.
+    model_interpreter: str = "gemini-3.5-flash-lite"
+    model_narrator: str = "gemini-3.5-flash-lite"
+    ai_timeout_s: int = 20
     ai_attempt_timeout_s: float = 4.0
-    # Общие сроки: после них игра не ждёт ИИ и берёт офлайн-интерпретатор / шаблонного диктора.
     ai_interpret_deadline_s: float = 12.0
     ai_narrate_deadline_s: float = 15.0
 
-    # Два общих запроса за ход идут через очередь с лимитом частоты (бесплатные лимиты API); при превышении диктор отвечает шаблоном.
-    ai_requests_per_minute: int = 15       # на одну сессию
-    ai_items_per_scene: int = 3            # предметов от ИИ на сцену
-    # Токены растут под ответ на всех игроков: база плюс слагаемое на каждого игрока хода.
+    ai_requests_per_minute: int = 15
+    ai_items_per_scene: int = 3
     ai_parse_tokens_base: int = 260
     ai_parse_tokens_per_player: int = 200
     ai_narrate_tokens_base: int = 300
     ai_narrate_tokens_per_player: int = 170
 
-    # Groq: запасной ИИ (OpenAI-совместимый API). Включается, если задан ключ.
     groq_api_key: str = ""
     model_groq_interpreter: str = "qwen/qwen3.8-27b"
     model_groq_narrator: str = "qwen/qwen3.8-27b"
     groq_base_url: str = "https://api.groq.com/openai/v1"
-    # Порядок провайдеров: первый основной, остальные берут на себя запросы при ошибках и лимитах.
     ai_providers: str = "gemini,groq"
 
-    # Сервер
     host: str = "0.0.0.0"
     port: int = 8000
     dev: int = 0
 
-    # БД
     database_url: str = f"sqlite+aiosqlite:///{ROOT_DIR / 'data' / 'saga.db'}"
 
-    # Кубики
     dice_seed: int | None = None
 
     @field_validator("dice_seed", mode="before")
